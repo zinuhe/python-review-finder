@@ -36,8 +36,10 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from app.errors import SourceError
+from app.http import describe_http_error
 from app.models import Circle, Product, Review
 from app.sources.base import ReviewSource
+from app.sources.language import guess_language, is_quebec
 
 _MAX_PER_PAGE = 30
 _WIDGET_URL = "https://cdn.judge.me/reviews/reviews_for_widget"
@@ -49,85 +51,6 @@ _REVIEW_SPLIT = re.compile(r"(?=<div class='jdgm-rev )")
 _TAG = re.compile(r"<[^>]+>")
 # A Canadian Shopify locale as the first path segment: /en-ca/, /fr-ca/, ...
 _CA_LOCALE = re.compile(r"^/[a-z]{2}-ca/", re.IGNORECASE)
-_QUEBEC = re.compile(r"qu[eé]bec|\bqc\b", re.IGNORECASE)
-_WORD = re.compile(r"[a-zà-ÿ'’]+")
-_FRENCH_WORDS = frozenset(
-    {
-        "le",
-        "la",
-        "les",
-        "un",
-        "une",
-        "des",
-        "du",
-        "de",
-        "et",
-        "est",
-        "très",
-        "pas",
-        "pour",
-        "que",
-        "qui",
-        "dans",
-        "avec",
-        "sur",
-        "au",
-        "aux",
-        "ce",
-        "cette",
-        "ces",
-        "il",
-        "elle",
-        "ils",
-        "je",
-        "nous",
-        "vous",
-        "mais",
-        "ou",
-        "où",
-        "produit",
-        "facile",
-        "bon",
-        "bien",
-        "j'ai",
-        "c'est",
-        "qualité",
-        "montage",
-        "livraison",
-    }
-)
-_ENGLISH_WORDS = frozenset(
-    {
-        "the",
-        "a",
-        "an",
-        "and",
-        "is",
-        "are",
-        "was",
-        "very",
-        "not",
-        "for",
-        "that",
-        "this",
-        "with",
-        "on",
-        "it",
-        "of",
-        "to",
-        "in",
-        "but",
-        "my",
-        "i",
-        "we",
-        "you",
-        "great",
-        "good",
-        "easy",
-        "product",
-        "quality",
-    }
-)
 
 
 def _first(pattern: str, text: str) -> str | None:
@@ -139,16 +62,6 @@ def _plain(fragment: str) -> str:
     paragraphs = re.findall(r"<p>(.*?)</p>", fragment, re.DOTALL) or [fragment]
     cleaned = (html.unescape(_TAG.sub("", p)).strip() for p in paragraphs)
     return "\n".join(p for p in cleaned if p)
-
-
-def _guess_language(text: str) -> str | None:
-    """Tiny heuristic: French vs English stopword counts; None when there is no signal."""
-    words = [w.replace("’", "'") for w in _WORD.findall(text.lower())]
-    french = sum(word in _FRENCH_WORDS for word in words)
-    english = sum(word in _ENGLISH_WORDS for word in words)
-    if french == english == 0:
-        return None
-    return "fr" if french > english else "en"
 
 
 def _rating(score: str | None) -> float | None:
@@ -224,7 +137,7 @@ class JudgeMeSource(ReviewSource):
         if seen_blocks and not reviews:
             # The markup changed under us: failing keeps the empty result out of the cache.
             raise SourceError(self.name, "reviews present but none parsed")
-        return [r for r in reviews if circle is not Circle.QUEBEC or self._is_quebec(r)]
+        return [r for r in reviews if circle is not Circle.QUEBEC or is_quebec(r)]
 
     async def _product_id(self, product_url: str) -> str:
         payload = await self._get_json(_json_url(product_url), None)
@@ -243,7 +156,7 @@ class JudgeMeSource(ReviewSource):
             data = response.json()
         except httpx.HTTPStatusError as error:
             status = error.response.status_code
-            message = f"HTTP {status} from {url}"
+            message = describe_http_error(error)
             if status == 404 and url == _WIDGET_URL:
                 message += ": the store does not appear to use Judge.me (or the endpoint changed)"
             raise SourceError(self.name, message) from error
@@ -276,16 +189,10 @@ class JudgeMeSource(ReviewSource):
             rating=_rating(score),
             title=_first(r"<strong class='jdgm-rev__title'>(.*?)</strong>", chunk),
             body=body,
-            language=_first(r"data-review-language='([^']*)'", chunk) or _guess_language(body),
+            language=_first(r"data-review-language='([^']*)'", chunk) or guess_language(body),
             author_country=location,
             date=_day(stamp),
             verified=None if verified is None else verified == "true",
             photo_urls=photos,
             url=url,
-        )
-
-    @staticmethod
-    def _is_quebec(review: Review) -> bool:
-        return (review.language or "").startswith("fr") or bool(
-            _QUEBEC.search(review.author_country or "")
         )

@@ -1,0 +1,414 @@
+"""Amazon review source (amazon.ca and amazon.com) through the dedicated, signed-in Chrome.
+
+UNVERIFIED: every selector below was written from Amazon's known review markup
+(``data-hook="review"``, ``review-star-rating``, ``review-title``, ``review-body``,
+``review-date``, ``avp-badge``, review image tiles; ``#productTitle``/``#bylineInfo`` on the
+product page; ``s-search-result`` on search pages; the sign-in form and the robot-check
+``validateCaptcha`` form). The fixtures in ``tests/fixtures/amazon_*.html`` are hand-built
+from that markup, not saved live pages: no Amazon page was fetched while writing this. Check
+each selector in DevTools during the first manual run and fix ``SELECTORS`` if one misses.
+Also check the review block's ``id``: it is taken as the review id after dropping a
+``customer_review-`` prefix (seen on some layouts) and used in the ``/gp/customer-reviews/``
+permalink.
+
+Rules:
+
+* Review pages (``/product-reviews/<ASIN>?pageNumber=N``) need a signed-in session. A
+  redirect to the sign-in page raises ``LoginRequired`` (run ``review-finder login``).
+* A robot-check page raises ``CaptchaDetected`` and stops the shared Chrome session for the
+  rest of the run. The tool never solves, waits out or gets around a CAPTCHA.
+* Low rate: a pause of ``PAGE_DELAY_SECONDS`` before every page load and at most
+  ``max_pages`` review pages per product and market. Pages read for one circle are reused
+  for the next circle of the same market (Quebec and Canada both read amazon.ca).
+* Pagination stops when a page adds no new review or has no "next page" link.
+"""
+
+import asyncio
+import re
+import unicodedata
+from collections.abc import Awaitable, Callable
+from datetime import date
+from enum import StrEnum
+from typing import Protocol
+from urllib.parse import quote_plus, urljoin, urlsplit
+
+from app.browser import LoadedPage
+from app.errors import BrowserError, CaptchaDetected, LoginRequired, ReviewFinderError, SourceError
+from app.models import Circle, Product, Review
+from app.sources.base import ReviewSource
+from app.sources.dom import Node, parse_html
+from app.sources.language import guess_language, is_quebec
+
+# Every CSS selector of this module (see app/sources/dom.py for the supported subset).
+SELECTORS: dict[str, str] = {
+    "review": '[data-hook="review"]',
+    "review_rating": '[data-hook="review-star-rating"], [data-hook="cmps-review-star-rating"]',
+    "review_title": '[data-hook="review-title"], [data-hook="cmps-review-title"]',
+    # Inside the title: the star icon and spacers, whose text is not part of the title.
+    "review_title_noise": "i, .a-icon-alt, .a-letter-space",
+    "review_body": '[data-hook="review-body"]',
+    "review_date": '[data-hook="review-date"]',
+    "review_verified": '[data-hook="avp-badge"], [data-hook="avp-badge-linkless"]',
+    "review_images": 'img[data-hook="review-image-tile"], .review-image-tile-section img',
+    "next_page": "li.a-last a",
+    "product_title": "#productTitle",
+    "product_byline": "#bylineInfo",
+    "product_asin": 'input#ASIN, input[name="ASIN"]',
+    "search_result": '[data-component-type="s-search-result"]',
+    "search_result_title": "h2",
+    "captcha": 'form[action*="validateCaptcha"], input#captchacharacters',
+    "sign_in": 'form[name="signIn"], input#ap_email, input#ap_password',
+}
+
+PAGE_DELAY_SECONDS = 3.0
+DEFAULT_MAX_PAGES = 5
+
+
+class Market(StrEnum):
+    CA = "ca"
+    COM = "com"
+
+
+_CIRCLES = {
+    Market.CA: frozenset({Circle.QUEBEC, Circle.CANADA}),
+    Market.COM: frozenset({Circle.USA}),
+}
+# "Reviewed in <country>" values that belong to each market; other countries are dropped.
+_COUNTRIES = {
+    Market.CA: frozenset({"canada"}),
+    Market.COM: frozenset({"united states", "états-unis"}),
+}
+_REVIEW_ID_PREFIX = "customer_review-"
+_AMAZON_HOST = re.compile(r"(?:^|\.)amazon\.(?:ca|com)$")
+_ASIN_PATH = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?]|$)")
+_SIGN_IN_PATH = re.compile(r"^/ap/(?:signin|mfa|cvf)")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_ENGLISH_DATE = re.compile(
+    r"Reviewed in (?:the )?(?P<country>.+?) on "
+    r"(?P<month>[A-Za-z]+) (?P<day>\d{1,2}), (?P<year>\d{4})"
+)
+_FRENCH_DATE = re.compile(
+    r"Comment[ée] (?:aux|au|en|à|dans les|dans le|dans la) (?P<country>.+?) le "
+    r"(?P<day>\d{1,2})(?:er)? (?P<month>[^\s\d]+) (?P<year>\d{4})"
+)
+_MONTHS = {
+    name: number
+    for number, names in enumerate(
+        [
+            ("january", "janvier"),
+            ("february", "février"),
+            ("march", "mars"),
+            ("april", "avril"),
+            ("may", "mai"),
+            ("june", "juin"),
+            ("july", "juillet"),
+            ("august", "août"),
+            ("september", "septembre"),
+            ("october", "octobre"),
+            ("november", "novembre"),
+            ("december", "décembre"),
+        ],
+        start=1,
+    )
+    for name in names
+}
+_BYLINE = re.compile(
+    r"^(?:Visit the |Visiter la boutique |Brand\s*:\s*|Marque\s*:\s*)?(?P<brand>.+?)"
+    r"(?: Store)?$",
+    re.IGNORECASE,
+)
+_TOKEN = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+
+
+# --- pure helpers ----------------------------------------------------------------------------
+
+
+def asin_from_url(url: str) -> str | None:
+    """The ASIN of an amazon.ca / amazon.com product URL (``/dp/`` or ``/gp/product/``)."""
+    parts = urlsplit(url)
+    if not _AMAZON_HOST.search((parts.hostname or "").lower()):
+        return None
+    match = _ASIN_PATH.search(parts.path)
+    return match.group(1) if match else None
+
+
+def product_from_url(url: str) -> Product:
+    """Identify an Amazon product from its URL alone (title from the slug before /dp/)."""
+    asin = asin_from_url(url)
+    path = urlsplit(url).path
+    match = _ASIN_PATH.search(path)
+    if asin is None or match is None:
+        raise ValueError(f"not an Amazon product URL: {url}")
+    slug = path[: match.start()].strip("/").rsplit("/", 1)[-1]
+    title = slug.replace("-", " ").strip()
+    return Product(
+        url=url,
+        title=title or f"Amazon {asin}",
+        brand=None,
+        identifiers={"asin": asin},
+        identified_by="asin",
+    )
+
+
+def parse_product_page(url: str, html: str) -> Product | None:
+    """Title, brand and ASIN from a product page; None when the title is missing."""
+    root = parse_html(html)
+    title_node = root.select_one(SELECTORS["product_title"])
+    title = title_node.text() if title_node else ""
+    if not title:
+        return None
+    asin = asin_from_url(url)
+    if asin is None and (field := root.select_one(SELECTORS["product_asin"])):
+        asin = field.attrs.get("value") or None
+    byline = root.select_one(SELECTORS["product_byline"])
+    brand = None
+    if byline and (match := _BYLINE.match(byline.text())):
+        brand = match.group("brand").strip() or None
+    return Product(
+        url=url,
+        title=title,
+        brand=brand,
+        identifiers={"asin": asin} if asin else {},
+        identified_by="asin" if asin else "title",
+    )
+
+
+def raise_if_blocked(page: LoadedPage, market: str = "ca") -> None:
+    """Raise CaptchaDetected on a robot check, LoginRequired on a sign-in page."""
+    root = parse_html(page.html)
+    if root.select_one(SELECTORS["captcha"]):
+        raise CaptchaDetected(
+            "Amazon showed a robot check (CAPTCHA); Amazon is stopped for this run. "
+            "Nothing tries to get past it: wait, then run again later."
+        )
+    if _SIGN_IN_PATH.match(urlsplit(page.url).path) or root.select_one(SELECTORS["sign_in"]):
+        raise LoginRequired(
+            f"Amazon asks to sign in: run `review-finder login --market {market}` and sign in "
+            "by hand in the Chrome window that opens"
+        )
+
+
+def parse_review_date(text: str) -> tuple[date | None, str | None]:
+    """Date and country from "Reviewed in Canada on March 3, 2025" (or the French form)."""
+    text = unicodedata.normalize("NFC", text)
+    match = _ENGLISH_DATE.search(text) or _FRENCH_DATE.search(text)
+    if not match:
+        return None, None
+    country = match.group("country").strip()
+    month = _MONTHS.get(match.group("month").lower())
+    if month is None:
+        return None, country
+    try:
+        return date(int(match.group("year")), month, int(match.group("day"))), country
+    except ValueError:
+        return None, country
+
+
+def _rating(node: Node | None) -> float | None:
+    match = _NUMBER.search(node.text()) if node else None
+    return float(match.group().replace(",", ".")) if match else None
+
+
+def _review_id(node: Node, title: Node | None) -> str | None:
+    if node_id := node.attrs.get("id"):
+        return node_id.removeprefix(_REVIEW_ID_PREFIX) or None
+    href = title.attrs.get("href", "") if title else ""
+    match = re.search(r"/customer-reviews/([A-Z0-9]+)", href)
+    return match.group(1) if match else None
+
+
+def parse_reviews(html: str, source: str, base_url: str, circle: Circle) -> list[Review]:
+    """Every review block of a review page that has an id and a body."""
+    return _reviews_in(parse_html(html), source, base_url, circle)
+
+
+def _reviews_in(root: Node, source: str, base_url: str, circle: Circle) -> list[Review]:
+    reviews: list[Review] = []
+    for node in root.select(SELECTORS["review"]):
+        title_node = node.select_one(SELECTORS["review_title"])
+        body_node = node.select_one(SELECTORS["review_body"])
+        review_id = _review_id(node, title_node)
+        body = body_node.text() if body_node else ""
+        if not review_id or not body:
+            continue
+        date_node = node.select_one(SELECTORS["review_date"])
+        day, country = parse_review_date(date_node.text()) if date_node else (None, None)
+        title = title_node.text(skip=SELECTORS["review_title_noise"]) if title_node else ""
+        photos = [
+            urljoin(base_url, img.attrs["src"])
+            for img in node.select(SELECTORS["review_images"])
+            if img.attrs.get("src")
+        ]
+        reviews.append(
+            Review(
+                id=f"{source}:{review_id}",
+                source=source,
+                circle=circle,
+                rating=_rating(node.select_one(SELECTORS["review_rating"])),
+                title=title or None,
+                body=body,
+                language=guess_language(body),
+                author_country=country,
+                date=day,
+                verified=node.select_one(SELECTORS["review_verified"]) is not None,
+                photo_urls=list(dict.fromkeys(photos)),
+                url=f"{base_url}/gp/customer-reviews/{review_id}",
+            )
+        )
+    return reviews
+
+
+def parse_search_results(html: str) -> list[tuple[str, str]]:
+    """(ASIN, title) of each search result, in page order."""
+    results: list[tuple[str, str]] = []
+    for node in parse_html(html).select(SELECTORS["search_result"]):
+        asin = node.attrs.get("data-asin", "")
+        title_node = node.select_one(SELECTORS["search_result_title"])
+        if asin and title_node and (title := title_node.text()):
+            results.append((asin, title))
+    return results
+
+
+def _tokens(text: str) -> list[str]:
+    return _TOKEN.findall(text.lower())
+
+
+def _is_model_token(token: str) -> bool:
+    """A model token has a letter and a digit ("e2", "x500"); plain numbers are too common."""
+    return any(c.isdigit() for c in token) and any(c.isalpha() for c in token)
+
+
+def match_search_result(product: Product, results: list[tuple[str, str]]) -> str | None:
+    """First result that shares the brand and the model; None rather than a wild guess.
+
+    Brand: the brand's first word appears in the result title. Model: a shared token with a
+    letter and a digit ("E2", "X500"); when the product title has no such token, two shared
+    words of four letters or more that are not the brand.
+    """
+    brand_words = _tokens(product.brand or "")
+    if not brand_words:
+        return None
+    brand = brand_words[0]
+    title_tokens = [t for t in _tokens(product.title) if t not in brand_words]
+    model = {t for t in title_tokens if _is_model_token(t)}
+    words = {t for t in title_tokens if t.isalpha() and len(t) >= 4}
+    for asin, title in results:
+        if brand not in title.lower():
+            continue
+        tokens = set(_tokens(title))
+        if model and model & tokens:
+            return asin
+        if not model and len(words & tokens) >= 2:
+            return asin
+    return None
+
+
+def _search_query(product: Product) -> str:
+    brand = product.brand or ""
+    if brand and product.title.lower().startswith(brand.lower()):
+        return product.title
+    return f"{brand} {product.title}".strip()
+
+
+# --- the source ------------------------------------------------------------------------------
+
+
+class PageSession(Protocol):
+    """What the source needs from ChromeSession."""
+
+    async def load(self, url: str) -> LoadedPage: ...
+
+    def stop(self, error: ReviewFinderError) -> None: ...
+
+
+class AmazonSource(ReviewSource):
+    is_store = True
+
+    def __init__(
+        self,
+        session: PageSession,
+        market: str,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        max_pages: int = DEFAULT_MAX_PAGES,
+    ) -> None:
+        self._market = Market(market)  # ValueError for anything but "ca" / "com"
+        self.name = f"amazon.{self._market.value}"
+        self._base_url = f"https://www.amazon.{self._market.value}"
+        self._session = session
+        self._sleep = sleep
+        self._max_pages = max_pages
+        self._asins: dict[str, str | None] = {}
+        self._reviews: dict[str, list[Review]] = {}
+        self._blocked: ReviewFinderError | None = None
+
+    def supports(self, product: Product, circle: Circle) -> bool:
+        return circle in _CIRCLES[self._market]
+
+    async def fetch(self, product: Product, circle: Circle) -> list[Review]:
+        if self._blocked is not None:
+            raise self._blocked
+        asin = await self._asin(product)
+        if asin is None:
+            return []
+        if asin not in self._reviews:
+            self._reviews[asin] = await self._read_reviews(asin)
+        reviews = [
+            r.model_copy(update={"circle": circle})
+            for r in self._reviews[asin]
+            if self._in_market(r)
+        ]
+        return [r for r in reviews if circle is not Circle.QUEBEC or is_quebec(r)]
+
+    def _in_market(self, review: Review) -> bool:
+        """Amazon also shows reviews from other countries; keep this market's (or unknown)."""
+        country = review.author_country
+        return country is None or country.lower() in _COUNTRIES[self._market]
+
+    async def _asin(self, product: Product) -> str | None:
+        if asin := product.identifiers.get("asin"):
+            return asin
+        if product.url not in self._asins:
+            self._asins[product.url] = await self._search(product)
+        return self._asins[product.url]
+
+    async def _search(self, product: Product) -> str | None:
+        if not product.brand:
+            return None  # brand + model is the only safe match; without a brand, no guessing
+        html = await self._load(f"{self._base_url}/s?k={quote_plus(_search_query(product))}")
+        return match_search_result(product, parse_search_results(html))
+
+    async def _read_reviews(self, asin: str) -> list[Review]:
+        reviews: dict[str, Review] = {}
+        blocks = 0
+        for page in range(1, self._max_pages + 1):
+            url = f"{self._base_url}/product-reviews/{asin}?pageNumber={page}"
+            root = parse_html(await self._load(url))
+            blocks += len(root.select(SELECTORS["review"]))
+            new = [
+                r
+                for r in _reviews_in(root, self.name, self._base_url, Circle.CANADA)
+                if r.id not in reviews
+            ]
+            reviews.update((r.id, r) for r in new)
+            if not new or root.select_one(SELECTORS["next_page"]) is None:
+                break
+        if blocks and not reviews:
+            # The markup changed under us: failing keeps the empty result out of the cache.
+            raise SourceError(self.name, "reviews present but none parsed (selectors changed?)")
+        return list(reviews.values())
+
+    async def _load(self, url: str) -> str:
+        await self._sleep(PAGE_DELAY_SECONDS)
+        try:
+            page = await self._session.load(url)
+            raise_if_blocked(page, self._market.value)
+        except CaptchaDetected as error:
+            self._session.stop(error)
+            self._blocked = error
+            raise
+        except LoginRequired as error:
+            self._blocked = error
+            raise
+        except BrowserError as error:
+            raise SourceError(self.name, str(error)) from error
+        return page.html

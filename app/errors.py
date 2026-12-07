@@ -23,5 +23,9 @@ class CaptchaDetected(ReviewFinderError):
     """A CAPTCHA was shown; the run stops and never tries to get past it."""
 
 
+class BrowserError(ReviewFinderError):
+    """The dedicated Chrome could not be started, reached or driven."""
+
+
 class ModelUnavailable(ReviewFinderError):
     """The local model cannot be reached or is not installed under the configured name."""

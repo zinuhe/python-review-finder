@@ -3,7 +3,7 @@ import logging
 from typing import Protocol
 
 from app.cache import FileCache, product_key
-from app.errors import SourceError
+from app.errors import ReviewFinderError, SourceError
 from app.models import Circle, CircleSummary, Product, Report, Review, SourceResult
 from app.sources.base import ReviewSource
 from app.sources.registry import SourceRegistry
@@ -78,9 +78,12 @@ class ReviewFinder:
         reviews_by_circle: dict[Circle, dict[str, Review]] = {}
         for circle in CIRCLES:
             sources = self._registry.for_circle(product, circle)
-            if circle is Circle.USA and not any(s.is_store for s in sources):
-                continue
-            results = await self._collect(product, key, circle, sources, use_cache)
+            if circle is Circle.USA:
+                results = await self._collect_usa(product, key, sources, use_cache, unavailable)
+                if results is None:
+                    continue
+            else:
+                results = await self._collect(product, key, circle, sources, use_cache)
             circle_reviews: dict[str, Review] = {}
             for result in results:
                 if result.error is not None:
@@ -104,6 +107,33 @@ class ReviewFinder:
         )
         return report, reviews_by_circle
 
+    async def _collect_usa(
+        self,
+        product: Product,
+        key: str,
+        sources: list[ReviewSource],
+        use_cache: bool,
+        unavailable: list[str],
+    ) -> list[SourceResult] | None:
+        """USA runs only when a store sells the product there: stores first, then the rest.
+
+        When no store source returns a review, their errors are recorded and the circle is
+        skipped entirely (no community fetch, no summary). Returns None in that case.
+        """
+        stores = [s for s in sources if s.is_store]
+        if not stores:
+            return None
+        store_results = await self._collect(product, key, Circle.USA, stores, use_cache)
+        if not any(result.reviews for result in store_results):
+            unavailable.extend(
+                f"{r.source} ({Circle.USA.value}): {r.error}"
+                for r in store_results
+                if r.error is not None
+            )
+            return None
+        others = [s for s in sources if not s.is_store]
+        return store_results + await self._collect(product, key, Circle.USA, others, use_cache)
+
     async def _collect(
         self,
         product: Product,
@@ -121,8 +151,10 @@ class ReviewFinder:
             if isinstance(outcome, SourceResult):
                 results.append(outcome)
             elif isinstance(outcome, Exception):
-                # A SourceError is an expected, already-explained failure; anything else is a bug.
-                level = logging.DEBUG if isinstance(outcome, SourceError) else logging.WARNING
+                # A SourceError (or LoginRequired/CaptchaDetected) is an expected, already-explained
+                # failure; anything else is a bug.
+                expected = isinstance(outcome, ReviewFinderError)
+                level = logging.DEBUG if expected else logging.WARNING
                 logger.log(
                     level,
                     "source %s failed for %s: %s",

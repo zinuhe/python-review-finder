@@ -4,7 +4,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.errors import ProductNotFound
+from app.browser import LoadedPage
+from app.errors import BrowserError, CaptchaDetected, ProductNotFound
 from app.product import ProductIdentifier
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -156,3 +157,62 @@ async def test_unhashable_type_entries_are_skipped() -> None:
     identifier, _ = _identifier({URL: _html(block)})
     product = await identifier.identify(URL)
     assert product.title == "Ok"
+
+
+# --- Amazon URLs -----------------------------------------------------------------------------
+
+AMAZON_URL = "https://www.amazon.ca/EonfitOmni-E2-Power-Rack/dp/B0TESTASIN/ref=sr_1_1"
+
+
+class FakePages:
+    def __init__(self, html: str = "", error: Exception | None = None, final_url: str = "") -> None:
+        self.html = html
+        self.error = error
+        self.final_url = final_url
+        self.loaded: list[str] = []
+        self.stopped: Exception | None = None
+
+    def stop(self, error: Exception) -> None:
+        self.stopped = error
+
+    async def load(self, url: str) -> LoadedPage:
+        self.loaded.append(url)
+        if self.error:
+            raise self.error
+        return LoadedPage(url=self.final_url or url, html=self.html)
+
+
+async def test_amazon_url_without_browser_uses_url_only() -> None:
+    identifier, seen = _identifier({})
+    product = await identifier.identify(AMAZON_URL)
+    assert seen == []  # never fetched with plain HTTP
+    assert product.identifiers == {"asin": "B0TESTASIN"}
+    assert product.identified_by == "asin"
+    assert product.title == "EonfitOmni E2 Power Rack"
+
+
+async def test_amazon_url_with_browser_reads_title_and_brand() -> None:
+    pages = FakePages((FIXTURES / "amazon_product.html").read_text(encoding="utf-8"))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    product = await ProductIdentifier(client, pages=pages).identify(AMAZON_URL)
+    assert pages.loaded == [AMAZON_URL]
+    assert product.title == "EonfitOmni E2 2.0 Power Rack with Pulley System"
+    assert product.brand == "Eonfit"
+    assert product.identifiers == {"asin": "B0TESTASIN"}
+    assert product.identified_by == "asin"
+
+
+async def test_amazon_browser_unavailable_falls_back_to_url() -> None:
+    pages = FakePages(error=BrowserError("Chrome could not be started"))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    product = await ProductIdentifier(client, pages=pages).identify(AMAZON_URL)
+    assert product.identifiers == {"asin": "B0TESTASIN"}
+
+
+async def test_amazon_captcha_on_product_page_stops_session_and_uses_url() -> None:
+    pages = FakePages((FIXTURES / "amazon_captcha.html").read_text(encoding="utf-8"))
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    product = await ProductIdentifier(client, pages=pages).identify(AMAZON_URL)
+    assert product.identifiers == {"asin": "B0TESTASIN"}
+    assert product.title == "EonfitOmni E2 Power Rack"
+    assert isinstance(pages.stopped, CaptchaDetected)

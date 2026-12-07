@@ -5,7 +5,7 @@ import pytest
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from app.cache import FileCache
-from app.errors import ProductNotFound, SourceError
+from app.errors import CaptchaDetected, ProductNotFound, SourceError
 from app.models import Circle, CircleSummary, Product, Review, SourceResult
 from app.orchestrator import ReviewFinder
 from app.sources.base import ReviewSource
@@ -360,3 +360,52 @@ async def test_verdict_failure_logged_with_traceback(
     await f.run("https://shop/p")
     (record,) = _records(caplog, "verdict failed")
     assert record.levelno == logging.WARNING and record.exc_info
+
+
+class BlockedSource(FakeSource):
+    async def fetch(self, product: Product, circle: Circle) -> list[Review]:
+        raise CaptchaDetected("Amazon showed a robot check (CAPTCHA)")
+
+
+async def test_captcha_is_an_expected_failure_reported_as_unavailable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="app.orchestrator")
+    f, _ = finder([BlockedSource("amazon.ca", circles=frozenset({Circle.CANADA}))], tmp_path)
+    report, _ = await f.run("https://shop/p")
+    assert "amazon.ca (canada): Amazon showed a robot check (CAPTCHA)" in report.unavailable
+    records = _records(caplog, "source amazon.ca failed")
+    assert records
+    assert all(r.levelno == logging.DEBUG for r in records)
+
+
+async def test_usa_skipped_when_store_sources_return_no_reviews(tmp_path: Path) -> None:
+    shop = FakeSource("shop", circles=frozenset({Circle.USA}), native_ids=())
+    reddit = FakeSource("reddit", store=False)
+    f, summ = finder([shop, reddit], tmp_path)
+    report, by_id = await f.run("https://shop/p")
+    assert Circle.USA not in [s.circle for s in report.summaries]
+    assert Circle.USA not in summ.circles
+    assert Circle.USA not in reddit.calls
+    assert Circle.USA not in by_id
+    assert shop.calls == [Circle.USA]
+
+
+async def test_usa_store_error_recorded_and_circle_skipped(tmp_path: Path) -> None:
+    shop = FakeSource("shop", circles=frozenset({Circle.USA}), error="robot check")
+    reddit = FakeSource("reddit", store=False)
+    f, summ = finder([shop, reddit], tmp_path)
+    report, _ = await f.run("https://shop/p")
+    assert "shop (usa): robot check" in report.unavailable
+    assert Circle.USA not in summ.circles
+    assert Circle.USA not in reddit.calls
+
+
+async def test_usa_with_store_reviews_also_fetches_community_sources(tmp_path: Path) -> None:
+    shop = FakeSource("shop", circles=frozenset({Circle.USA}))
+    reddit = FakeSource("reddit", store=False)
+    f, summ = finder([shop, reddit], tmp_path)
+    report, by_id = await f.run("https://shop/p")
+    assert Circle.USA in reddit.calls
+    assert Circle.USA in summ.circles
+    assert set(by_id[Circle.USA]) == {"shop:1", "reddit:1"}

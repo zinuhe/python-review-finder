@@ -5,10 +5,12 @@ import pytest
 from typer.testing import CliRunner
 
 from app import cli
+from app.browser import ChromeSession, LoadedPage
 from app.config import Settings
-from app.errors import ModelUnavailable, ProductNotFound
+from app.errors import BrowserError, ModelUnavailable, ProductNotFound
 from app.models import Circle, CircleSummary, Product, Report, Review
 from app.orchestrator import ReviewFinder
+from app.sources.amazon import AmazonSource
 from app.sources.reddit import RedditSource
 
 PRODUCT = Product(
@@ -87,8 +89,27 @@ class StubIdentifier:
         return PRODUCT
 
 
+class FakeSession:
+    def __init__(self) -> None:
+        self.shown: list[str] = []
+        self.closed = False
+
+    async def load(self, url: str) -> LoadedPage:
+        raise AssertionError("tests never load pages")
+
+    def stop(self, error: Exception) -> None:
+        return None
+
+    async def show(self, url: str) -> None:
+        self.shown.append(url)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 def use_finder(monkeypatch: pytest.MonkeyPatch, finder: StubFinder) -> None:
-    monkeypatch.setattr(cli, "build_finder", lambda settings, client: finder)
+    monkeypatch.setattr(cli, "build_finder", lambda settings, client, session=None: finder)
+    monkeypatch.setattr(cli, "build_session", lambda settings: FakeSession())
 
 
 def test_run_writes_report_to_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -136,7 +157,8 @@ def test_run_product_not_found_exits_1_without_traceback(
 
 
 def test_identify_prints_product(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "build_identifier", lambda client: StubIdentifier())
+    monkeypatch.setattr(cli, "build_identifier", lambda client, session=None: StubIdentifier())
+    monkeypatch.setattr(cli, "build_session", lambda settings: FakeSession())
     result = runner.invoke(cli.app, ["identify", "https://shop.example/p"])
     assert result.exit_code == 0, result.output
     for text in ("Widget", "Acme", "gtin", "gtin13", "123"):
@@ -144,8 +166,11 @@ def test_identify_prints_product(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_identify_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "build_session", lambda settings: FakeSession())
     monkeypatch.setattr(
-        cli, "build_identifier", lambda client: StubIdentifier(ProductNotFound("nope"))
+        cli,
+        "build_identifier",
+        lambda client, session=None: StubIdentifier(ProductNotFound("nope")),
     )
     result = runner.invoke(cli.app, ["identify", "https://x"])
     assert result.exit_code == 1
@@ -193,7 +218,7 @@ async def test_build_sources_reddit_usa_searches_all_of_reddit() -> None:
     settings = Settings()
     async with httpx.AsyncClient() as client:
         sources = cli.build_sources(settings, client)
-    assert [s.name for s in sources] == ["judge.me", "reddit"]
+    assert [s.name for s in sources] == ["judge.me", "reddit", "amazon.ca", "amazon.com"]
     reddit = sources[1]
     assert isinstance(reddit, RedditSource)
     mapping = reddit._subreddits  # noqa: SLF001
@@ -281,3 +306,72 @@ def test_run_model_failure_only_still_says_all_sources_available(
     )
     assert "All sources available." in result.output
     assert "1 model step(s) failed: veredicto: bad output" in result.output
+
+
+async def test_build_sources_amazon_markets_share_one_session() -> None:
+    session = ChromeSession(Settings())
+    async with httpx.AsyncClient() as client:
+        sources = cli.build_sources(Settings(), client, session)
+    amazon = [s for s in sources if isinstance(s, AmazonSource)]
+    assert [s.name for s in amazon] == ["amazon.ca", "amazon.com"]
+    assert all(s._session is session for s in amazon)  # noqa: SLF001
+
+
+def test_sources_lists_amazon_markets_with_their_circles() -> None:
+    result = runner.invoke(cli.app, ["sources"])
+    assert result.exit_code == 0, result.output
+    assert "amazon.ca  (store)  circles: quebec, canada" in result.output
+    assert "amazon.com  (store)  circles: usa" in result.output
+
+
+def test_run_closes_the_chrome_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    session = FakeSession()
+    use_finder(monkeypatch, StubFinder())
+    monkeypatch.setattr(cli, "build_session", lambda settings: session)
+    result = runner.invoke(cli.app, ["run", "https://shop.example/p", "--out", str(tmp_path / "r")])
+    assert result.exit_code == 0, result.output
+    assert session.closed
+
+
+def test_run_closes_the_chrome_session_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = FakeSession()
+    use_finder(monkeypatch, StubFinder(error=ProductNotFound("nope")))
+    monkeypatch.setattr(cli, "build_session", lambda settings: session)
+    result = runner.invoke(cli.app, ["run", "https://shop.example/p"])
+    assert result.exit_code == 1
+    assert session.closed
+
+
+@pytest.mark.parametrize(("market", "host"), [("ca", "www.amazon.ca"), ("com", "www.amazon.com")])
+def test_login_opens_sign_in_page_in_dedicated_chrome(
+    monkeypatch: pytest.MonkeyPatch, market: str, host: str
+) -> None:
+    session = FakeSession()
+    monkeypatch.setattr(cli, "build_session", lambda settings: session)
+    result = runner.invoke(cli.app, ["login", "--market", market])
+    assert result.exit_code == 0, result.output
+    assert len(session.shown) == 1
+    assert session.shown[0].startswith(f"https://{host}/")
+    assert session.closed
+    assert "by hand" in result.output
+    assert "password" in result.output
+
+
+def test_login_defaults_to_amazon_ca(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = FakeSession()
+    monkeypatch.setattr(cli, "build_session", lambda settings: session)
+    result = runner.invoke(cli.app, ["login"])
+    assert result.exit_code == 0, result.output
+    assert session.shown[0].startswith("https://www.amazon.ca/")
+
+
+def test_login_reports_chrome_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(FakeSession):
+        async def show(self, url: str) -> None:
+            raise BrowserError("Chrome could not be started")
+
+    monkeypatch.setattr(cli, "build_session", lambda settings: Broken())
+    result = runner.invoke(cli.app, ["login"])
+    assert result.exit_code == 1
+    assert "Chrome could not be started" in result.output
+    assert "Traceback" not in result.output

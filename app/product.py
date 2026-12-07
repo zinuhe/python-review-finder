@@ -1,12 +1,18 @@
 import json
+import logging
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from app.errors import ProductNotFound
+from app.browser import LoadedPage
+from app.errors import BrowserError, CaptchaDetected, ProductNotFound, ReviewFinderError
+from app.http import describe_http_error
 from app.models import Product
+from app.sources.amazon import asin_from_url, parse_product_page, product_from_url, raise_if_blocked
+
+logger = logging.getLogger(__name__)
 
 _LD_JSON = re.compile(
     r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
@@ -18,6 +24,12 @@ _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 )
+
+
+def _shown(url: str) -> str:
+    """URL for error messages: no query string or fragment (they may carry tracking ids)."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 def _types(node: dict[str, Any]) -> set[str]:
@@ -60,7 +72,7 @@ def _identifiers(node: dict[str, Any]) -> dict[str, str]:
 
 def _build(url: str, title: str | None, brand: str | None, identifiers: dict[str, str]) -> Product:
     if not title:
-        raise ProductNotFound(f"no product name found at {url}")
+        raise ProductNotFound(f"no product name found at {_shown(url)}")
     kind: Literal["gtin", "sku", "title"] = "title"
     if any(key.startswith("gtin") for key in identifiers):
         kind = "gtin"
@@ -105,11 +117,25 @@ def _from_shopify_json(url: str, payload: object) -> Product | None:
     return _build(url, title, _text(product.get("vendor")), identifiers) if title else None
 
 
-class ProductIdentifier:
-    """Identifies a product from its page: JSON-LD first, then Shopify's <url>.json."""
+class PageLoader(Protocol):
+    async def load(self, url: str) -> LoadedPage: ...
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def stop(self, error: ReviewFinderError) -> None: ...
+
+
+class ProductIdentifier:
+    """Identifies a product from its page: JSON-LD first, then Shopify's <url>.json.
+
+    Amazon product URLs are never fetched with plain HTTP: the ASIN comes from the URL, and
+    the title and brand from the page loaded in the dedicated Chrome when ``pages`` is given
+    (the CLI passes its ChromeSession). Without it, or if Chrome cannot be started, the
+    product is identified from the URL alone. A CAPTCHA stops the Chrome session for the rest
+    of the run and the product is identified from the URL; a sign-in page raises.
+    """
+
+    def __init__(self, client: httpx.AsyncClient, pages: PageLoader | None = None) -> None:
         self._client = client
+        self._pages = pages
 
     async def _get(self, url: str) -> httpx.Response:
         try:
@@ -117,11 +143,37 @@ class ProductIdentifier:
                 url, headers={"User-Agent": _USER_AGENT}, follow_redirects=True
             )
             response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise ProductNotFound(
+                f"could not fetch {_shown(url)}: {describe_http_error(error)}"
+            ) from error
         except httpx.HTTPError as error:
-            raise ProductNotFound(f"could not fetch {url}: {error}") from error
+            raise ProductNotFound(f"could not fetch {_shown(url)}: {error}") from error
         return response
 
+    async def _identify_amazon(self, url: str) -> Product:
+        if self._pages is None:
+            return product_from_url(url)
+        try:
+            page = await self._pages.load(url)
+            raise_if_blocked(page, (urlsplit(url).hostname or "").rsplit(".", 1)[-1])
+        except BrowserError as error:
+            logger.warning(
+                "Chrome unavailable, identifying %s from its URL: %s", _shown(url), error
+            )
+            return product_from_url(url)
+        except CaptchaDetected as error:
+            # Stop Amazon for the rest of the run (never retry a robot check); the URL still
+            # gives the ASIN, so the other sources can go on.
+            self._pages.stop(error)
+            logger.warning("Amazon robot check while identifying %s: %s", _shown(url), error)
+            return product_from_url(url)
+        found = parse_product_page(url, page.html)
+        return found if found and "asin" in found.identifiers else product_from_url(url)
+
     async def identify(self, url: str) -> Product:
+        if asin_from_url(url):
+            return await self._identify_amazon(url)
         html = (await self._get(url)).text
         if product := _from_json_ld(url, html):
             return product
@@ -136,4 +188,4 @@ class ProductIdentifier:
                 payload = None
             if product := _from_shopify_json(url, payload):
                 return product
-        raise ProductNotFound(f"no product data found at {url}")
+        raise ProductNotFound(f"no product data found at {_shown(url)}")

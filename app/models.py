@@ -20,7 +20,7 @@ class Product(Frozen):
     title: str
     brand: str | None
     identifiers: dict[str, str]
-    identified_by: Literal["gtin", "sku", "title"]
+    identified_by: Literal["gtin", "asin", "sku", "title"]
 
 
 class Review(Frozen):

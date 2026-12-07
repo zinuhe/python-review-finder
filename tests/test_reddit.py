@@ -124,7 +124,7 @@ async def test_sends_descriptive_user_agent() -> None:
     assert "python-review-finder" in seen[0].headers["user-agent"]
 
 
-@pytest.mark.parametrize("status", [429, 403, 500])
+@pytest.mark.parametrize("status", [403, 500])
 async def test_http_errors_raise_source_error(status: int) -> None:
     source, _, _ = _source(lambda r: httpx.Response(status, text="nope"))
     with pytest.raises(SourceError) as error:
@@ -142,3 +142,11 @@ async def test_invalid_json_raises_source_error() -> None:
 def test_supports_every_circle() -> None:
     source, _, _ = _source()
     assert all(source.supports(_product(), c) for c in Circle)
+
+
+async def test_429_message_is_friendly_with_retry_after() -> None:
+    source, seen, _ = _source(lambda r: httpx.Response(429, headers={"Retry-After": "300"}))
+    with pytest.raises(SourceError) as error:
+        await source.fetch(_product(), Circle.CANADA)
+    assert "www.reddit.com is rate-limiting requests; try again in 5 minutes" in error.value.message
+    assert len(seen) == 1

@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime
 import httpx
 
 from app.errors import SourceError
+from app.http import describe_http_error
 from app.models import Circle, Product, Review
 from app.sources.base import ReviewSource
 
@@ -187,7 +188,6 @@ class RedditSource(ReviewSource):
             response.raise_for_status()
             return response.json()
         except httpx.HTTPStatusError as error:
-            status = error.response.status_code
-            raise SourceError(self.name, f"HTTP {status} from {url}") from error
+            raise SourceError(self.name, describe_http_error(error)) from error
         except (httpx.HTTPError, ValueError) as error:
             raise SourceError(self.name, f"could not read {url}: {error}") from error

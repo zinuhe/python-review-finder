@@ -7,6 +7,7 @@ from typing import Annotated, Protocol
 import httpx
 import typer
 
+from app.browser import ChromeSession
 from app.cache import FileCache, product_key
 from app.config import Settings, get_settings
 from app.errors import ReviewFinderError
@@ -14,6 +15,7 @@ from app.models import Circle, Product, Report, Review
 from app.orchestrator import ReviewFinder, is_model_failure
 from app.product import ProductIdentifier
 from app.report import MarkdownReport
+from app.sources.amazon import AmazonSource, Market
 from app.sources.base import ReviewSource
 from app.sources.judgeme import JudgeMeSource
 from app.sources.reddit import RedditSource
@@ -42,8 +44,26 @@ class Identifier(Protocol):
     async def identify(self, url: str) -> Product: ...
 
 
-def build_sources(settings: Settings, client: httpx.AsyncClient) -> list[ReviewSource]:
-    """The registered sources. Reddit's USA circle has no subreddits: it searches all of Reddit."""
+class BrowserSession(Protocol):
+    """What the CLI needs from ChromeSession (tests pass a fake)."""
+
+    async def show(self, url: str) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+def build_session(settings: Settings) -> ChromeSession:
+    """The dedicated Chrome, opened lazily on the first Amazon page."""
+    return ChromeSession(settings)
+
+
+def build_sources(
+    settings: Settings, client: httpx.AsyncClient, session: ChromeSession | None = None
+) -> list[ReviewSource]:
+    """The registered sources. Reddit's USA circle has no subreddits: it searches all of Reddit.
+
+    Both Amazon markets share one Chrome session; if Chrome cannot start they are unavailable.
+    """
     reddit = RedditSource(
         client,
         {
@@ -52,18 +72,27 @@ def build_sources(settings: Settings, client: httpx.AsyncClient) -> list[ReviewS
             Circle.USA: [],
         },
     )
-    return [JudgeMeSource(client), reddit]
+    chrome = session or build_session(settings)
+    return [
+        JudgeMeSource(client),
+        reddit,
+        AmazonSource(chrome, Market.CA),
+        AmazonSource(chrome, Market.COM),
+    ]
 
 
-def build_identifier(client: httpx.AsyncClient) -> Identifier:
-    return ProductIdentifier(client)
+def build_identifier(client: httpx.AsyncClient, session: ChromeSession | None = None) -> Identifier:
+    return ProductIdentifier(client, pages=session)
 
 
-def build_finder(settings: Settings, client: httpx.AsyncClient) -> Finder:
+def build_finder(
+    settings: Settings, client: httpx.AsyncClient, session: ChromeSession | None = None
+) -> Finder:
     """Composition root: the only place where the real components are wired together."""
+    chrome = session or build_session(settings)
     return ReviewFinder(
-        ProductIdentifier(client),
-        SourceRegistry(build_sources(settings, client)),
+        ProductIdentifier(client, pages=chrome),
+        SourceRegistry(build_sources(settings, client, chrome)),
         FileCache(settings.cache_dir),
         Summarizer(settings, client=client),
     )
@@ -98,10 +127,14 @@ def main(
 async def _run(
     settings: Settings, url: str, use_cache: bool
 ) -> tuple[Report, dict[Circle, dict[str, Review]]]:
-    async with new_client() as client:
-        finder = build_finder(settings, client)
-        await finder.preflight()  # fail fast, before any source is queried
-        return await finder.run(url, use_cache=use_cache)
+    session = build_session(settings)
+    try:
+        async with new_client() as client:
+            finder = build_finder(settings, client, session)
+            await finder.preflight()  # fail fast, before any source is queried
+            return await finder.run(url, use_cache=use_cache)
+    finally:
+        await session.close()  # disconnects; the dedicated Chrome stays open
 
 
 def every_summary_failed(report: Report) -> bool:
@@ -111,8 +144,12 @@ def every_summary_failed(report: Report) -> bool:
 
 
 async def _identify(url: str) -> Product:
-    async with new_client() as client:
-        return await build_identifier(client).identify(url)
+    session = build_session(get_settings())
+    try:
+        async with new_client() as client:
+            return await build_identifier(client, session).identify(url)
+    finally:
+        await session.close()
 
 
 @app.command("run")
@@ -178,6 +215,40 @@ def _circles(source: ReviewSource) -> list[str]:
     return [
         circle.value for circle in Circle if any(source.supports(probe, circle) for probe in probes)
     ]
+
+
+def sign_in_url(market: Market) -> str:
+    """Amazon's "Your Account" page: it sends a signed-out visitor to the sign-in form."""
+    return f"https://www.amazon.{market.value}/gp/css/homepage.html"
+
+
+async def _login(session: BrowserSession, market: Market) -> None:
+    try:
+        await session.show(sign_in_url(market))
+    finally:
+        await session.close()
+
+
+@app.command("login")
+def login_command(
+    market: Annotated[
+        Market, typer.Option("--market", help="Amazon market: ca (amazon.ca) or com (amazon.com).")
+    ] = Market.CA,
+) -> None:
+    """Open Amazon's sign-in page in the dedicated Chrome so you can sign in by hand."""
+    settings = get_settings()
+    try:
+        asyncio.run(_login(build_session(settings), market))
+    except ReviewFinderError as error:
+        raise fail(str(error)) from error
+    typer.echo(
+        f"Chrome is open on amazon.{market.value} with the dedicated profile "
+        f"({settings.chrome_profile_dir}).\n"
+        "Sign in there by hand, including any 2FA step. review-finder never types or stores "
+        "your password, codes or cookies; they stay in that Chrome profile.\n"
+        "Leave the window open (closing it is fine too: the next run starts it again), "
+        "then run `review-finder run <url>`."
+    )
 
 
 @app.command("sources")

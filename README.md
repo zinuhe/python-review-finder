@@ -2,20 +2,23 @@
 
 A local tool that collects reviews of a product in widening circles (Quebec, then Canada, then the USA) and writes a Spanish report to help decide a purchase. Everything runs on your machine with Ollama.
 
-> Status: the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network or Ollama. A real end-to-end run has not happened yet because the network was blocked while this was written; expect rough edges on the first one.
+> Status: the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network, Chrome or Ollama. A real end-to-end run has not happened yet because the network was blocked while this was written; expect rough edges on the first one, Amazon above all.
 
 ## How it works
 
 Give it a product URL. It identifies the product (JSON-LD, brand, SKUs), then walks the circles:
 
-1. **Quebec**: store reviews that Judge.me marks as French (language field, when present) or that look French (stopword guess when the field is empty), or whose location matches Quebec/QC, plus r/Quebec, r/montreal and r/QuebecLibre.
-2. **Canada**: `.ca` store reviews without the filter, plus Canadian subreddits.
-3. **USA**: only if a store source sells the product there (see known limits).
+1. **Quebec**: store reviews (Judge.me, amazon.ca) marked as French (language field, when present) or that look French (stopword guess otherwise), or whose location matches Quebec/QC, plus r/Quebec, r/montreal and r/QuebecLibre.
+2. **Canada**: `.ca` store reviews and amazon.ca without the filter, plus Canadian subreddits.
+3. **USA**: amazon.com reviews plus a search of all of Reddit. The circle runs only when the product is sold there: store sources (amazon.com) are asked first, and if none returns a review the circle is skipped entirely (no Reddit search, no summary; store errors are still listed as unavailable).
 
 Sources (`app/sources/`):
 
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `reddit.py`: Reddit threads that mention the product.
+- `amazon.py`: amazon.ca (Quebec, Canada) and amazon.com (USA) reviews, read in a dedicated Chrome where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
+
+Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL. Give it any other store and the Amazon sources search Amazon by brand and model; they use the first result whose title has the brand and a model token (like "E2" or "2.0"), and return nothing rather than guess when none matches.
 
 Rules that keep the report trustworthy:
 
@@ -34,7 +37,23 @@ ollama pull qwen3:14b
 ollama create qwen3:14b-16k -f Modelfile       # qwen3:14b with a 16k context window
 ```
 
-Ollama must be running (`ollama serve`, or the menu bar app). The 16k alias exists because Ollama's default 4096-token window silently drops the oldest tokens, instructions included. Playwright is not needed yet (Amazon arrives in a later step). Settings can be overridden with `REVIEW_FINDER_*` variables (see `app/config.py`).
+Ollama must be running (`ollama serve`, or the menu bar app). The 16k alias exists because Ollama's default 4096-token window silently drops the oldest tokens, instructions included. Settings can be overridden with `REVIEW_FINDER_*` variables (see `app/config.py`).
+
+### Amazon: sign in once, by hand
+
+Amazon review pages need a signed-in account. The tool drives your real Google Chrome (`/Applications/Google Chrome.app`) with a **separate profile** in `~/.review-finder/chrome-profile` (outside the repo) through Chrome's remote-debugging port (9222; `REVIEW_FINDER_CHROME_DEBUG_PORT` changes it). Playwright only connects to that Chrome, so `playwright install` is not needed.
+
+```
+.venv/bin/review-finder login                # opens amazon.ca in the dedicated Chrome
+.venv/bin/review-finder login --market com   # amazon.com
+```
+
+Sign in there yourself, including 2FA. The tool never types, reads or stores your password, codes or cookies: they stay in that Chrome profile. You can leave the window open; if you close it, the next `run` starts it again with the same profile. `run` disconnects at the end but leaves Chrome open.
+
+- **Signed out**: the Amazon sources are reported as unavailable with "run `review-finder login --market ca`".
+- **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later.
+- **Chrome cannot start** (not installed, port busy): the Amazon sources are unavailable and the run continues with the other sources.
+- **Low rate**: 3 seconds before every Amazon page load and at most 5 review pages per product and market.
 
 ## Using it
 
@@ -43,6 +62,7 @@ URL=https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca
 
 .venv/bin/review-finder identify $URL                  # no model, just the product data
 .venv/bin/review-finder sources                        # registered sources and their circles
+.venv/bin/review-finder login                          # sign in to Amazon by hand (once)
 .venv/bin/review-finder run $URL                       # writes ./report-<product key>.md
 .venv/bin/review-finder run $URL --out /tmp/rack.md --no-cache
 .venv/bin/review-finder --verbose run $URL             # log progress
@@ -58,6 +78,9 @@ URL=https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca
 - **Connection refused / "Could not reach Ollama"**: Ollama is not running. Start it with `ollama serve` (or the menu bar app) and retry.
 - **"Model ... not found" / model not found**: the 16k alias was not created. Run `ollama pull qwen3:14b` and `ollama create qwen3:14b-16k -f Modelfile`, then check with `ollama list`.
 - **Exit code 2, "no se pudo generar el resumen" in the report**: the model answered but its output was rejected or the call failed mid-run; rerun with `--verbose` to see the traceback.
+- **Amazon "asks to sign in"**: run `review-finder login --market ca` (or `com`) and sign in in the Chrome window.
+- **"Chrome did not open its debugging port"**: another Chrome is already using `~/.review-finder/chrome-profile` without the debugging port. Quit that Chrome window and run again. A failed start is not retried within the same run.
+- **"could not connect to Chrome at http://127.0.0.1:9222"**: another program may use port 9222; set `REVIEW_FINDER_CHROME_DEBUG_PORT` to a free port.
 - **`review-finder: command not found`**: run `.venv/bin/pip install -e .` (or use `.venv/bin/python -m app.cli`).
 
 Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
@@ -65,11 +88,15 @@ Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
 ## Known limits
 
 - Reddit answers 403 to anonymous requests (it needs OAuth), so it shows up as unavailable in the report for now.
+- A site that answers HTTP 429 is reported as rate-limiting (with the Retry-After wait when it sends one); the tool never retries automatically or changes headers to get around it.
 - The Judge.me endpoint is not documented and may change without notice; it only works on Shopify stores that use Judge.me.
 - The Quebec filter is a heuristic: Judge.me gives the country but not the province, so a review counts as Quebec when its language field says French, when the text looks French (stopword guess if the field is empty), or when its location matches Quebec/QC.
-- The USA circle runs only when a store source sells the product there. Reddit alone does not trigger it, so it is skipped until Amazon.com is registered.
+- The USA circle runs only when a store source (today amazon.com) returns reviews there. Reddit alone never triggers it.
+- Amazon shows reviews written in other countries; amazon.ca keeps only "Reviewed in Canada" reviews and amazon.com only United States ones (reviews whose country cannot be read are kept).
 - Fake-review signals are signals, not verdicts: the report flags patterns, it does not say a review is fake.
 - The first model call is slow while Ollama loads qwen3:14b into memory; Ollama unloads it after its default keep-alive (5 minutes idle).
-- Amazon is not implemented yet; only Shopify stores with Judge.me and Reddit are registered. When added, it will depend on a dedicated Chrome profile logged in manually, will stop on a CAPTCHA, and its HTML changes often, so it will be fragile.
+- Amazon is implemented but **unverified against live pages**: its selectors (all in `SELECTORS` at the top of `app/sources/amazon.py`) and test fixtures were written from Amazon's known markup without loading a real Amazon page. Check them on the first manual run. Amazon's HTML changes often, so this source is fragile; when reviews are present but none parse, it reports an error instead of an empty result.
+- Amazon needs a dedicated Chrome profile signed in by hand, stops on a CAPTCHA, and automating your account may go against Amazon's terms: that call is yours.
+- The Amazon search match (brand + model token) can miss a product listed under a different brand spelling, and an ASIN from an amazon.ca URL is reused on amazon.com, where it may not exist.
 
 See `docs/design.md` for the design and `docs/ESTADO.md` for status and next steps.

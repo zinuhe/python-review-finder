@@ -4,12 +4,13 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 
 ## Estado actual
 
-- Tareas 1 a 11 del plan terminadas: settings, modelos, caché, fuentes (Judge.me, Reddit), identificación del producto, resumidor (PydanticAI + Ollama), reporte en Markdown, orquestador y CLI (Typer). Tarea 13 (docs) hecha antes que la 12.
+- Tareas 1 a 11 y 13 del plan v1 terminadas; tarea 12 (Amazon): **código hecho, checkpoint manual con login pendiente**. Componentes: settings, modelos, caché, fuentes (Judge.me, Reddit, Amazon), identificación del producto, resumidor (PydanticAI + Ollama), reporte en Markdown, orquestador, CLI (Typer) y docs.
+- Tarea 12 (2026-12-07): `app/browser.py` (`ChromeSession`: Chrome dedicado por CDP) y `app/sources/amazon.py` (amazon.ca para Quebec y Canadá, amazon.com para EE. UU.), comando `review-finder login`. **Amazon no está verificado contra páginas reales**: los selectores (todos en `SELECTORS`) y las fixtures `tests/fixtures/amazon_*.html` se escribieron a mano a partir del markup conocido de Amazon, sin cargar ninguna página de Amazon.
 - Ola de correcciones de la revisión final (2026-12-07) aplicada: hallazgos 1-10 y 12-15 de `.superpowers/sdd/plan/final-findings.md` (detalle en `final-fix-report.md`, misma carpeta).
-- Tests: 168 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
+- Tests: 264 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
 - El pipeline está probado solo con fixtures. **Todavía no hubo una corrida real**: la VPN bloquea el DNS (de sistema y 1.1.1.1:53); la CLI maneja el fallo con un mensaje claro y exit 1.
-- Fuentes registradas: Judge.me (tiendas Shopify) y Reddit (hoy devuelve 403 sin OAuth, sale como "no disponible").
-- El círculo EE. UU. no corre hasta que haya una fuente de tienda que venda allá (Amazon.com).
+- Fuentes registradas: Judge.me (tiendas Shopify), Reddit (hoy devuelve 403 sin OAuth, sale como "no disponible"), amazon.ca y amazon.com.
+- Círculo EE. UU.: el orquestador pregunta primero a las fuentes de tienda (amazon.com); si ninguna devuelve reseñas, anota sus errores como no disponibles y salta el círculo entero (sin Reddit ni resumen). Si hay reseñas, suma las fuentes no-tienda y resume.
 - No hay commits (regla de Jimmy): el trabajo aceptado queda en el índice de git.
 
 ## Decisiones
@@ -33,11 +34,26 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 - Judge.me acepta cualquier locale canadiense como primer segmento (`/en-ca/`, `/fr-ca/`); un 404 del widget dice que la tienda quizá no usa Judge.me.
 - La CLI informa por separado las fuentes no disponibles y los pasos del modelo que fallaron. Los errores se registran con traceback (DEBUG para `SourceError`, WARNING para lo demás).
 - `pip install -e .` instala el comando `review-finder`; `report-*.md` está en `.gitignore`.
+- Amazon (tarea 12):
+  - Chrome real con perfil propio en `~/.review-finder/chrome-profile`, lanzado con `--remote-debugging-port` si nadie escucha en el puerto; Playwright `connect_over_cdp`. `close()` solo desconecta: Chrome queda abierto. Una sola `ChromeSession` compartida por amazon.ca y amazon.com, abierta al primer uso y cerrada al final de `run`/`identify`.
+  - Login a mano con `review-finder login [--market ca|com]` (abre "Tu cuenta", que manda al formulario de login). El código nunca toca contraseñas, 2FA ni cookies.
+  - Página de login → `LoginRequired` ("run `review-finder login --market ca`"); la fuente lo recuerda y no vuelve a cargar. CAPTCHA → `CaptchaDetected` y la sesión queda detenida para el resto de la corrida (ninguna fuente Amazon vuelve a cargar). Nunca se intenta resolver ni esquivar. Chrome que no arranca → `SourceError` (Amazon "no disponible"), la corrida sigue.
+  - El orquestador registra `LoginRequired`/`CaptchaDetected` como fallos esperados (DEBUG), igual que `SourceError`, para no mostrar un traceback.
+  - Ritmo: 3 s antes de cada carga (sleep inyectable), máximo 5 páginas de reseñas por producto y mercado; la paginación para cuando una página no aporta reseñas nuevas o no tiene enlace "Next page". Quebec y Canadá reutilizan las páginas ya leídas de amazon.ca.
+  - ASIN: de `Product.identifiers["asin"]`; si no está, búsqueda en Amazon por marca + título y primer resultado con la marca y un token de modelo (con dígito; si el título no tiene, dos palabras de 4+ letras). Sin coincidencia o sin marca → `[]`.
+  - URL de Amazon (`/dp/` o `/gp/product/`): `identified_by="asin"`; título y marca de la página con Chrome; sin Chrome, título desde el slug de la URL. Nunca se pide con httpx.
+  - Filtro por país: amazon.ca solo conserva reseñas "Reviewed in Canada" y amazon.com solo las de Estados Unidos (las de país desconocido se conservan); después, Quebec aplica `is_quebec`.
+  - Un arranque o conexión fallida de Chrome se recuerda (no se relanza en cada carga). CDP y sonda en 127.0.0.1.
+  - CAPTCHA al identificar el producto: se detiene la sesión y se identifica por la URL.
+  - Token de modelo para la búsqueda: letra y dígito (no "2" ni "50"). El id de reseña pierde el prefijo `customer_review-`.
+  - Filtro de Quebec compartido con Judge.me en `app/sources/language.py`.
+  - HTML con `html.parser` de la biblioteca estándar y un subconjunto pequeño de CSS (`app/sources/dom.py`), para no sumar dependencias.
 
 ## Pendiente
 
 - Corrida real con la URL de Eonfit (cuando haya red).
-- Tarea 12, Amazon: Chrome dedicado (`~/.review-finder/chrome-profile`) con login manual de Jimmy; si aparece un CAPTCHA, parar. Después actualizar README y este archivo.
+- Corrida manual de Amazon (checkpoint de la tarea 12): `review-finder login`, login a mano, luego `review-finder run` con un producto. Revisar en DevTools cada selector de `SELECTORS` (reseña, estrellas, título, cuerpo, fecha, compra verificada, fotos, "Next page", resultados de búsqueda, `#productTitle`, `#bylineInfo`, CAPTCHA, login) y la URL de login (`/gp/css/homepage.html`). Confirmar que `/product-reviews/<ASIN>?pageNumber=N` sigue paginando así.
+- Si las páginas reales rompen `app/sources/dom.py`, cambiarlo por selectolax o lxml.
 - Reddit: la API oficial requiere crear una app de Reddit (credenciales de Jimmy).
 - Más tiendas: Walmart, Canadian Tire, Best Buy.
 - Modo con modelo Claude (cambiar el modelo, no el código).

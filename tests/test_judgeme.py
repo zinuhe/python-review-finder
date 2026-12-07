@@ -152,7 +152,7 @@ async def test_stops_on_empty_page_even_if_total_is_larger() -> None:
     assert len([r for r in seen if r.url.path.endswith("reviews_for_widget")]) == 2
 
 
-@pytest.mark.parametrize("status", [404, 429, 500, 503])
+@pytest.mark.parametrize("status", [404, 500, 503])
 async def test_http_errors_raise_source_error(status: int) -> None:
     source, _ = _source(status=status)
     with pytest.raises(SourceError) as error:
@@ -247,3 +247,12 @@ async def test_widget_404_says_store_may_not_use_judgeme() -> None:
     assert "the store does not appear to use Judge.me (or the endpoint changed)" in (
         error.value.message
     )
+
+
+async def test_429_message_is_friendly_and_not_retried() -> None:
+    source, seen = _source(status=429)
+    with pytest.raises(SourceError) as error:
+        await source.fetch(_product(), Circle.CANADA)
+    assert "rate-limiting requests; try again later" in error.value.message
+    assert "mozilla" not in error.value.message.lower()
+    assert len([r for r in seen if r.url.path.endswith("reviews_for_widget")]) == 1

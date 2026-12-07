@@ -11,6 +11,7 @@ CIRCLE_HEADINGS = {
 }
 IDENTIFIED_BY = {
     "gtin": "por código GTIN",
+    "asin": "por ASIN de Amazon",
     "sku": "por SKU de la tienda (sin GTIN; la búsqueda en otras tiendas usa marca y modelo)",
     "title": "solo por título (identificación débil)",
 }
