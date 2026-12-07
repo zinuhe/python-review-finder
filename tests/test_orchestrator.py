@@ -191,6 +191,15 @@ async def test_usa_runs_with_store_and_reddit(tmp_path: Path) -> None:
     assert set(by_id[Circle.USA]) == {"shop:1", "reddit:1"}
 
 
+async def test_same_amazon_review_from_two_markets_is_kept_once(tmp_path: Path) -> None:
+    # Amazon review ids are the same on amazon.ca and amazon.com (the stores share reviews).
+    ca = FakeSource("amazon.ca", native_ids=("R1", "R2"))
+    com = FakeSource("amazon.com", circles=frozenset({Circle.USA}), native_ids=("R1", "R3"))
+    f, _ = finder([ca, com], tmp_path)
+    _, by_circle = await f.run("https://shop/p")
+    assert set(by_circle[Circle.USA]) == {"amazon.ca:R1", "amazon.ca:R2", "amazon.com:R3"}
+
+
 async def test_reviews_deduplicated_by_id(tmp_path: Path) -> None:
     src = FakeSource("shop", native_ids=("1", "1", "2"))
     f, _ = finder([src], tmp_path)

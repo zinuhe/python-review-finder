@@ -10,13 +10,13 @@ Give it a product URL. It identifies the product (JSON-LD, brand, SKUs), then wa
 
 1. **Quebec**: store reviews (Judge.me, amazon.ca) marked as French (language field, when present) or that look French (stopword guess otherwise), or whose location matches Quebec/QC, plus r/Quebec, r/montreal and r/QuebecLibre.
 2. **Canada**: `.ca` store reviews and amazon.ca without the filter, plus Canadian subreddits.
-3. **USA**: amazon.com reviews plus a search of all of Reddit. The circle runs only when the product is sold there: store sources (amazon.com) are asked first, and if none returns a review the circle is skipped entirely (no Reddit search, no summary; store errors are still listed as unavailable).
+3. **USA**: Amazon reviews written in the United States (amazon.ca shows them too; amazon.com when you are signed in there) plus a search of all of Reddit. The same Amazon review from both stores counts once. The circle runs only when the product is sold there: store sources (Amazon) are asked first, and if none returns a review the circle is skipped entirely (no Reddit search, no summary; store errors are still listed as unavailable).
 
 Sources (`app/sources/`):
 
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `reddit.py`: Reddit threads that mention the product.
-- `amazon.py`: amazon.ca (Quebec, Canada) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
+- `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
 
 Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL. Give it any other store and the Amazon sources search Amazon by brand and model; they use the first result whose title has the brand and a model token (like "E2" or "2.0"), and return nothing rather than guess when none matches.
 
@@ -93,7 +93,7 @@ Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
 - A site that answers HTTP 429 is reported as rate-limiting (with the Retry-After wait when it sends one); the tool never retries automatically or changes headers to get around it.
 - The Judge.me endpoint is not documented and may change without notice; it only works on Shopify stores that use Judge.me.
 - The Quebec filter is a heuristic: Judge.me gives the country but not the province, so a review counts as Quebec when its language field says French, when the text looks French (stopword guess if the field is empty), or when its location matches Quebec/QC.
-- The USA circle runs only when a store source (today amazon.com) returns reviews there. Reddit alone never triggers it.
+- The USA circle runs only when a store source (amazon.ca or amazon.com) returns reviews there. Reddit alone never triggers it.
 - Amazon shows reviews written in other countries; amazon.ca keeps only "Reviewed in Canada" reviews and amazon.com only United States ones (reviews whose country cannot be read are kept).
 - Fake-review signals are signals, not verdicts: the report flags patterns, it does not say a review is fake.
 - The first model call is slow while Ollama loads qwen3:14b into memory; Ollama unloads it after its default keep-alive (5 minutes idle).

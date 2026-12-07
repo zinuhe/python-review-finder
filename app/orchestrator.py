@@ -38,6 +38,13 @@ class SummarizerLike(Protocol):
     async def preflight(self) -> None: ...
 
 
+def _same_review(review: Review) -> str:
+    """Key for "the same review": Amazon's review ids are shared by amazon.ca and amazon.com."""
+    if review.source.startswith("amazon."):
+        return "amazon:" + review.id.partition(":")[2]
+    return review.id
+
+
 def _reason(error: Exception) -> str:
     if isinstance(error, SourceError):
         return error.message
@@ -85,10 +92,14 @@ class ReviewFinder:
             else:
                 results = await self._collect(product, key, circle, sources, use_cache)
             circle_reviews: dict[str, Review] = {}
+            seen: set[str] = set()
             for result in results:
                 if result.error is not None:
                     unavailable.append(f"{result.source} ({circle.value}): {result.error}")
                 for item in result.reviews:
+                    if (same := _same_review(item)) in seen:
+                        continue
+                    seen.add(same)
                     circle_reviews.setdefault(item.id, item)
             reviews_by_circle[circle] = circle_reviews
             summaries.append(await self._summarize(product, circle, circle_reviews, unavailable))

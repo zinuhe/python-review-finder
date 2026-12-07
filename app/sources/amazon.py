@@ -78,15 +78,21 @@ class Market(StrEnum):
     COM = "com"
 
 
-_CIRCLES = {
+# The circles each market's own reviews belong to (also those with no country shown).
+_HOME_CIRCLES = {
     Market.CA: frozenset({Circle.QUEBEC, Circle.CANADA}),
     Market.COM: frozenset({Circle.USA}),
 }
-# "Reviewed in <country>" values that belong to each market; other countries are dropped.
-_COUNTRIES = {
-    Market.CA: frozenset({"canada"}),
-    Market.COM: frozenset({"united states", "états-unis"}),
+# amazon.ca also shows the reviews written in the United States ("Reviewed in the United
+# States"), so it feeds the USA circle too, with those reviews only.
+_CIRCLES = {
+    Market.CA: frozenset({Circle.QUEBEC, Circle.CANADA, Circle.USA}),
+    Market.COM: frozenset({Circle.USA}),
 }
+# "Reviewed in <country>" values that belong to each circle; other countries are dropped.
+_CANADA = frozenset({"canada"})
+_UNITED_STATES = frozenset({"united states", "états-unis"})
+_COUNTRIES = {Circle.QUEBEC: _CANADA, Circle.CANADA: _CANADA, Circle.USA: _UNITED_STATES}
 _REVIEW_ID_PREFIX = "customer_review-"
 _AMAZON_HOST = re.compile(r"(?:^|\.)amazon\.(?:ca|com)$")
 _ASIN_PATH = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?]|$)")
@@ -453,14 +459,18 @@ class AmazonSource(ReviewSource):
         reviews = [
             r.model_copy(update={"circle": circle})
             for r in self._reviews[asin]
-            if self._in_market(r)
+            if self._in_circle(r, circle)
         ]
         return [r for r in reviews if circle is not Circle.QUEBEC or is_quebec(r)]
 
-    def _in_market(self, review: Review) -> bool:
-        """Amazon also shows reviews from other countries; keep this market's (or unknown)."""
-        country = review.author_country
-        return country is None or country.lower() in _COUNTRIES[self._market]
+    def _in_circle(self, review: Review, circle: Circle) -> bool:
+        """Amazon shows reviews from several countries; keep the circle's own.
+
+        A review with no country shown counts as the market's own (amazon.ca: Canada).
+        """
+        if review.author_country is None:
+            return circle in _HOME_CIRCLES[self._market]
+        return review.author_country.lower() in _COUNTRIES[circle]
 
     async def _asin(self, product: Product) -> str | None:
         if asin := product.identifiers.get("asin"):

@@ -32,6 +32,7 @@ STARTUP_TIMEOUT_SECONDS = 15.0
 _POLL_SECONDS = 0.25
 _PAGE_TIMEOUT_MS = 45_000
 _MORE_TIMEOUT_MS = 15_000
+_BUTTON_TIMEOUT_MS = 5_000
 
 
 @dataclass(frozen=True)
@@ -142,12 +143,17 @@ class _PlaywrightHandle:
     ) -> LoadedPage:
         page, response = await self._new_tab(url)
         try:
-            for _ in range(clicks):
+            for click in range(1, clicks + 1):
+                await asyncio.sleep(pause)
+                # After a click the page adds the items first and redraws the button after:
+                # wait for it to come back instead of reading "no button" as "no more items".
                 more = page.locator(button).first
-                if not await more.count() or not await more.is_visible():
+                try:
+                    await more.wait_for(state="visible", timeout=_BUTTON_TIMEOUT_MS)
+                except PlaywrightTimeoutError:
+                    logger.info("%s: no %s before click %d: all loaded", url, button, click)
                     break
                 before = await page.locator(items).count()
-                await asyncio.sleep(pause)
                 await more.click(timeout=_MORE_TIMEOUT_MS)
                 try:
                     await page.wait_for_function(
@@ -156,7 +162,7 @@ class _PlaywrightHandle:
                         timeout=_MORE_TIMEOUT_MS,
                     )
                 except PlaywrightTimeoutError:
-                    logger.info("no more items appeared after clicking %s on %s", button, url)
+                    logger.info("%s: click %d on %s added no %s", url, click, button, items)
                     break
             return LoadedPage(
                 url=page.url,

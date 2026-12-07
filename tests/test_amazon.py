@@ -347,7 +347,12 @@ def test_names_markets_and_circles() -> None:
     assert (ca.name, com.name) == ("amazon.ca", "amazon.com")
     assert ca.is_store and com.is_store
     product = _product()
-    assert [c for c in Circle if ca.supports(product, c)] == [Circle.QUEBEC, Circle.CANADA]
+    # amazon.ca also shows the reviews written in the United States: it feeds the USA circle.
+    assert [c for c in Circle if ca.supports(product, c)] == [
+        Circle.QUEBEC,
+        Circle.CANADA,
+        Circle.USA,
+    ]
     assert [c for c in Circle if com.supports(product, c)] == [Circle.USA]
     with pytest.raises(ValueError):
         AmazonSource(session, "fr")
@@ -519,3 +524,21 @@ async def test_brand_already_in_title_is_not_repeated_in_search() -> None:
     product = _product({}, title="Eonfit Omni E2 Rack", brand="Eonfit")
     await AmazonSource(session, "com", sleep=Sleeps()).fetch(product, Circle.USA)
     assert session.loaded == ["https://www.amazon.com/s?k=Eonfit+Omni+E2+Rack"]
+
+
+async def test_ca_market_gives_usa_circle_the_reviews_written_in_the_united_states() -> None:
+    unknown = (
+        '<div id="R7GGGGGGGGGGGG" data-hook="review"><span data-hook="review-body">ok</span></div>'
+    )
+    page = _expanded()[REVIEWS_CA].replace(
+        '<div class="a-form-actions', unknown + '<div class="a-form-actions', 1
+    )
+    session = FakeSession({REVIEWS_CA: page})
+    source = AmazonSource(session, "ca", sleep=Sleeps())
+    canada = await source.fetch(_product(), Circle.CANADA)
+    usa = await source.fetch(_product(), Circle.USA)
+    assert [r.id for r in usa] == ["amazon.ca:R3CCCCCCCCCCCC"]  # "Reviewed in the United States"
+    assert usa[0].circle is Circle.USA
+    # A review without a country stays with amazon.ca's own circles only.
+    assert "amazon.ca:R7GGGGGGGGGGGG" in {r.id for r in canada}
+    assert len(session.loaded) == 1  # the USA circle reused the page already read
