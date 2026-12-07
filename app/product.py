@@ -8,7 +8,7 @@ import httpx
 
 from app.browser import LoadedPage
 from app.errors import BrowserError, CaptchaDetected, ProductNotFound, ReviewFinderError
-from app.http import describe_http_error
+from app.http import USER_AGENT, describe_http_error, describe_status
 from app.models import Product
 from app.sources.amazon import asin_from_url, parse_product_page, product_from_url, raise_if_blocked
 
@@ -20,10 +20,6 @@ _LD_JSON = re.compile(
 )
 _SHOPIFY_MARKERS = ("cdn.shopify.com", "Shopify.shop")
 _PRODUCT_TYPES = {"Product", "ProductGroup"}
-_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-)
 
 
 def _shown(url: str) -> str:
@@ -120,16 +116,22 @@ def _from_shopify_json(url: str, payload: object) -> Product | None:
 class PageLoader(Protocol):
     async def load(self, url: str) -> LoadedPage: ...
 
+    async def read(self, url: str) -> LoadedPage: ...
+
     def stop(self, error: ReviewFinderError) -> None: ...
 
 
 class ProductIdentifier:
     """Identifies a product from its page: JSON-LD first, then Shopify's <url>.json.
 
+    With ``pages`` (the dedicated browser), store pages and their .json are read through it,
+    since some stores refuse plain HTTP clients; if the browser cannot be started they are
+    fetched over HTTP instead. An HTTP error status from either path is reported, not retried.
+
     Amazon product URLs are never fetched with plain HTTP: the ASIN comes from the URL, and
-    the title and brand from the page loaded in the dedicated Chrome when ``pages`` is given
-    (the CLI passes its ChromeSession). Without it, or if Chrome cannot be started, the
-    product is identified from the URL alone. A CAPTCHA stops the Chrome session for the rest
+    the title and brand from the page loaded in the dedicated browser when ``pages`` is given
+    (the CLI passes its DedicatedBrowser). Without it, or if the browser cannot be started, the
+    product is identified from the URL alone. A CAPTCHA stops the browser session for the rest
     of the run and the product is identified from the URL; a sign-in page raises.
     """
 
@@ -140,7 +142,7 @@ class ProductIdentifier:
     async def _get(self, url: str) -> httpx.Response:
         try:
             response = await self._client.get(
-                url, headers={"User-Agent": _USER_AGENT}, follow_redirects=True
+                url, headers={"User-Agent": USER_AGENT}, follow_redirects=True
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as error:
@@ -151,6 +153,19 @@ class ProductIdentifier:
             raise ProductNotFound(f"could not fetch {_shown(url)}: {error}") from error
         return response
 
+    async def _get_text(self, url: str) -> str:
+        if self._pages is not None:
+            try:
+                page = await self._pages.read(url)
+            except BrowserError as error:
+                logger.warning("browser unavailable, fetching %s over HTTP: %s", _shown(url), error)
+            else:
+                if page.status >= 400:
+                    reason = describe_status(url, page.status, page.retry_after)
+                    raise ProductNotFound(f"could not fetch {_shown(url)}: {reason}")
+                return page.html
+        return (await self._get(url)).text
+
     async def _identify_amazon(self, url: str) -> Product:
         if self._pages is None:
             return product_from_url(url)
@@ -159,7 +174,7 @@ class ProductIdentifier:
             raise_if_blocked(page, (urlsplit(url).hostname or "").rsplit(".", 1)[-1])
         except BrowserError as error:
             logger.warning(
-                "Chrome unavailable, identifying %s from its URL: %s", _shown(url), error
+                "browser unavailable, identifying %s from its URL: %s", _shown(url), error
             )
             return product_from_url(url)
         except CaptchaDetected as error:
@@ -174,7 +189,7 @@ class ProductIdentifier:
     async def identify(self, url: str) -> Product:
         if asin_from_url(url):
             return await self._identify_amazon(url)
-        html = (await self._get(url)).text
+        html = await self._get_text(url)
         if product := _from_json_ld(url, html):
             return product
         if any(marker in html for marker in _SHOPIFY_MARKERS):
@@ -183,7 +198,7 @@ class ProductIdentifier:
                 (parts.scheme, parts.netloc, parts.path.rstrip("/") + ".json", "", "")
             )
             try:
-                payload = (await self._get(json_url)).json()
+                payload = json.loads(await self._get_text(json_url))
             except ProductNotFound, ValueError:
                 payload = None
             if product := _from_shopify_json(url, payload):

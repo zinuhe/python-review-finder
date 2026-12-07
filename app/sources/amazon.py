@@ -1,4 +1,4 @@
-"""Amazon review source (amazon.ca and amazon.com) through the dedicated, signed-in Chrome.
+"""Amazon review source (amazon.ca and amazon.com) through the dedicated, signed-in browser.
 
 UNVERIFIED: every selector below was written from Amazon's known review markup
 (``data-hook="review"``, ``review-star-rating``, ``review-title``, ``review-body``,
@@ -15,7 +15,7 @@ Rules:
 
 * Review pages (``/product-reviews/<ASIN>?pageNumber=N``) need a signed-in session. A
   redirect to the sign-in page raises ``LoginRequired`` (run ``review-finder login``).
-* A robot-check page raises ``CaptchaDetected`` and stops the shared Chrome session for the
+* A robot-check page raises ``CaptchaDetected`` and stops the shared browser session for the
   rest of the run. The tool never solves, waits out or gets around a CAPTCHA.
 * Low rate: a pause of ``PAGE_DELAY_SECONDS`` before every page load and at most
   ``max_pages`` review pages per product and market. Pages read for one circle are reused
@@ -184,7 +184,7 @@ def raise_if_blocked(page: LoadedPage, market: str = "ca") -> None:
     if _SIGN_IN_PATH.match(urlsplit(page.url).path) or root.select_one(SELECTORS["sign_in"]):
         raise LoginRequired(
             f"Amazon asks to sign in: run `review-finder login --market {market}` and sign in "
-            "by hand in the Chrome window that opens"
+            "by hand in the browser window that opens"
         )
 
 
@@ -314,7 +314,7 @@ def _search_query(product: Product) -> str:
 
 
 class PageSession(Protocol):
-    """What the source needs from ChromeSession."""
+    """What the source needs from DedicatedBrowser."""
 
     async def load(self, url: str) -> LoadedPage: ...
 

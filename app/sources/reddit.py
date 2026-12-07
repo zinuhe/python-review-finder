@@ -19,12 +19,11 @@ from datetime import UTC, date, datetime
 import httpx
 
 from app.errors import SourceError
-from app.http import describe_http_error
+from app.http import USER_AGENT, describe_http_error
 from app.models import Circle, Product, Review
 from app.sources.base import ReviewSource
 
 _BASE = "https://www.reddit.com"
-_USER_AGENT = "python-review-finder/0.1 (personal research tool)"
 _SYMBOLS = re.compile(r"[®™©]")
 _MODEL_WORDS = 3
 _SKIPPED_AUTHORS = frozenset({"[deleted]", "[removed]", "AutoModerator"})
@@ -183,7 +182,7 @@ class RedditSource(ReviewSource):
         self._requested = True
         try:
             response = await self._client.get(
-                url, params=dict(params), headers={"User-Agent": _USER_AGENT}
+                url, params=dict(params), headers={"User-Agent": USER_AGENT}
             )
             response.raise_for_status()
             return response.json()

@@ -7,6 +7,9 @@ import httpx
 
 _MAX_MINUTES = 24 * 60
 
+# Who we are, said plainly: never pretend to be a browser.
+USER_AGENT = "python-review-finder/0.1 (personal research tool)"
+
 
 def _retry_after_minutes(value: str | None) -> int | None:
     """Minutes to wait (rounded up, at least 1) from a Retry-After seconds or HTTP-date value."""
@@ -29,17 +32,24 @@ def _retry_after_minutes(value: str | None) -> int | None:
     return minutes if minutes <= _MAX_MINUTES else None
 
 
-def describe_http_error(error: httpx.HTTPStatusError) -> str:
-    """Short, human-readable text for an HTTP error status (no httpx boilerplate).
+def describe_status(url: str, status: int, retry_after: str | None = None) -> str:
+    """Short, human-readable text for an HTTP error status of ``url``.
 
     Only reports: callers must never retry a 429 automatically or change headers to avoid it.
     """
-    response = error.response
-    host = urlsplit(str(error.request.url)).hostname or "the server"
-    if response.status_code == 429:
-        minutes = _retry_after_minutes(response.headers.get("Retry-After"))
+    host = urlsplit(url).hostname or "the server"
+    if status == 429:
+        minutes = _retry_after_minutes(retry_after)
         if minutes is None:
             return f"{host} is rate-limiting requests; try again later"
         unit = "minute" if minutes == 1 else "minutes"
         return f"{host} is rate-limiting requests; try again in {minutes} {unit}"
-    return f"HTTP {response.status_code} from {host}"
+    return f"HTTP {status} from {host}"
+
+
+def describe_http_error(error: httpx.HTTPStatusError) -> str:
+    """``describe_status`` for an httpx error (no httpx boilerplate)."""
+    response = error.response
+    return describe_status(
+        str(error.request.url), response.status_code, response.headers.get("Retry-After")
+    )

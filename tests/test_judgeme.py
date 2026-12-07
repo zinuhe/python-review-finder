@@ -4,7 +4,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.errors import SourceError
+from app.browser import LoadedPage
+from app.errors import BrowserError, SourceError
 from app.models import Circle, Product
 from app.sources.judgeme import JudgeMeSource
 
@@ -256,3 +257,61 @@ async def test_429_message_is_friendly_and_not_retried() -> None:
     assert "rate-limiting requests; try again later" in error.value.message
     assert "mozilla" not in error.value.message.lower()
     assert len([r for r in seen if r.url.path.endswith("reviews_for_widget")]) == 1
+
+
+async def test_requests_identify_the_tool_honestly() -> None:
+    source, seen = _source([_fixture("judgeme_page1.json")])
+    await source.fetch(_product(), Circle.CANADA)
+    agents = {r.headers["User-Agent"] for r in seen}
+    assert agents == {"python-review-finder/0.1 (personal research tool)"}
+
+
+class FakePages:
+    def __init__(self, page: LoadedPage | None = None, error: Exception | None = None) -> None:
+        self.page = page
+        self.error = error
+        self.read_urls: list[str] = []
+
+    async def read(self, url: str) -> LoadedPage:
+        self.read_urls.append(url)
+        if self.error:
+            raise self.error
+        assert self.page is not None
+        return self.page
+
+
+def _source_with_pages(pages: FakePages) -> tuple[JudgeMeSource, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith(".json"):
+            return httpx.Response(200, json=PRODUCT_JSON)
+        return httpx.Response(200, json=_fixture("judgeme_page2.json"))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return JudgeMeSource(client, pages=pages), seen
+
+
+async def test_product_json_is_read_through_the_browser_when_given() -> None:
+    pages = FakePages(LoadedPage(url=URL + ".json", html=json.dumps(PRODUCT_JSON)))
+    source, seen = _source_with_pages(pages)
+    reviews = await source.fetch(_product(), Circle.CANADA)
+    assert reviews
+    assert pages.read_urls == [URL + ".json"]
+    assert all(r.url.host == "cdn.judge.me" for r in seen)
+    assert seen[0].url.params["product_id"] == "9211439743231"
+
+
+async def test_browser_rate_limit_on_product_json_raises_source_error() -> None:
+    pages = FakePages(LoadedPage(url=URL + ".json", html="", status=429))
+    source, _ = _source_with_pages(pages)
+    with pytest.raises(SourceError, match="rate-limiting requests; try again later"):
+        await source.fetch(_product(), Circle.CANADA)
+
+
+async def test_product_json_falls_back_to_http_when_browser_unavailable() -> None:
+    pages = FakePages(error=BrowserError("the browser could not be started"))
+    source, seen = _source_with_pages(pages)
+    await source.fetch(_product(), Circle.CANADA)
+    assert str(seen[0].url) == URL + ".json"

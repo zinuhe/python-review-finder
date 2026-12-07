@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner
 
 from app import cli
-from app.browser import ChromeSession, LoadedPage
+from app.browser import DedicatedBrowser, LoadedPage
 from app.config import Settings
 from app.errors import BrowserError, ModelUnavailable, ProductNotFound
 from app.models import Circle, CircleSummary, Product, Report, Review
@@ -309,7 +309,7 @@ def test_run_model_failure_only_still_says_all_sources_available(
 
 
 async def test_build_sources_amazon_markets_share_one_session() -> None:
-    session = ChromeSession(Settings())
+    session = DedicatedBrowser(Settings())
     async with httpx.AsyncClient() as client:
         sources = cli.build_sources(Settings(), client, session)
     amazon = [s for s in sources if isinstance(s, AmazonSource)]
@@ -324,7 +324,7 @@ def test_sources_lists_amazon_markets_with_their_circles() -> None:
     assert "amazon.com  (store)  circles: usa" in result.output
 
 
-def test_run_closes_the_chrome_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_run_closes_the_browser_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     session = FakeSession()
     use_finder(monkeypatch, StubFinder())
     monkeypatch.setattr(cli, "build_session", lambda settings: session)
@@ -333,7 +333,7 @@ def test_run_closes_the_chrome_session(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert session.closed
 
 
-def test_run_closes_the_chrome_session_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_closes_the_browser_session_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     session = FakeSession()
     use_finder(monkeypatch, StubFinder(error=ProductNotFound("nope")))
     monkeypatch.setattr(cli, "build_session", lambda settings: session)
@@ -343,7 +343,7 @@ def test_run_closes_the_chrome_session_on_failure(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize(("market", "host"), [("ca", "www.amazon.ca"), ("com", "www.amazon.com")])
-def test_login_opens_sign_in_page_in_dedicated_chrome(
+def test_login_opens_sign_in_page_in_dedicated_browser(
     monkeypatch: pytest.MonkeyPatch, market: str, host: str
 ) -> None:
     session = FakeSession()
@@ -365,7 +365,7 @@ def test_login_defaults_to_amazon_ca(monkeypatch: pytest.MonkeyPatch) -> None:
     assert session.shown[0].startswith("https://www.amazon.ca/")
 
 
-def test_login_reports_chrome_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_login_reports_browser_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     class Broken(FakeSession):
         async def show(self, url: str) -> None:
             raise BrowserError("Chrome could not be started")

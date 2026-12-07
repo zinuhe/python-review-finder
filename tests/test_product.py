@@ -165,12 +165,26 @@ AMAZON_URL = "https://www.amazon.ca/EonfitOmni-E2-Power-Rack/dp/B0TESTASIN/ref=s
 
 
 class FakePages:
-    def __init__(self, html: str = "", error: Exception | None = None, final_url: str = "") -> None:
+    def __init__(
+        self,
+        html: str = "",
+        error: Exception | None = None,
+        final_url: str = "",
+        routes: dict[str, LoadedPage] | None = None,
+    ) -> None:
         self.html = html
         self.error = error
         self.final_url = final_url
+        self.routes = routes or {}
         self.loaded: list[str] = []
+        self.read_urls: list[str] = []
         self.stopped: Exception | None = None
+
+    async def read(self, url: str) -> LoadedPage:
+        self.read_urls.append(url)
+        if self.error:
+            raise self.error
+        return self.routes.get(url, LoadedPage(url=url, html="", status=404))
 
     def stop(self, error: Exception) -> None:
         self.stopped = error
@@ -216,3 +230,72 @@ async def test_amazon_captcha_on_product_page_stops_session_and_uses_url() -> No
     assert product.identifiers == {"asin": "B0TESTASIN"}
     assert product.title == "EonfitOmni E2 Power Rack"
     assert isinstance(pages.stopped, CaptchaDetected)
+
+
+async def test_page_request_identifies_the_tool_honestly() -> None:
+    agents: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        agents.append(request.headers["User-Agent"])
+        return httpx.Response(200, text=(FIXTURES / "eonfit_product.html").read_text("utf-8"))
+
+    identifier = ProductIdentifier(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await identifier.identify(URL)
+    assert agents == ["python-review-finder/0.1 (personal research tool)"]
+
+
+# --- Store pages through the dedicated browser -----------------------------------------------
+
+JSON_URL = URL + ".json"
+
+
+def _http_never() -> tuple[httpx.AsyncClient, list[str]]:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(429)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), seen
+
+
+async def test_store_page_is_read_through_the_browser_when_given() -> None:
+    page = (FIXTURES / "eonfit_product.html").read_text(encoding="utf-8")
+    pages = FakePages(routes={URL: LoadedPage(url=URL, html=page)})
+    client, seen = _http_never()
+    product = await ProductIdentifier(client, pages=pages).identify(URL)
+    assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
+    assert pages.read_urls == [URL]
+    assert seen == []
+
+
+async def test_shopify_json_is_read_through_the_browser_when_given() -> None:
+    shop_page = "<html><script>Shopify.shop = 'x'</script></html>"
+    payload = {"product": {"title": "Rack", "vendor": "Eonfit", "variants": [{"sku": "S1"}]}}
+    pages = FakePages(
+        routes={
+            URL: LoadedPage(url=URL, html=shop_page),
+            JSON_URL: LoadedPage(url=JSON_URL, html=json.dumps(payload)),
+        }
+    )
+    client, seen = _http_never()
+    product = await ProductIdentifier(client, pages=pages).identify(URL)
+    assert product.identifiers == {"sku": "S1"}
+    assert pages.read_urls == [URL, JSON_URL]
+    assert seen == []
+
+
+async def test_browser_rate_limit_on_store_page_raises_product_not_found() -> None:
+    pages = FakePages(routes={URL: LoadedPage(url=URL, html="", status=429, retry_after="120")})
+    client, _ = _http_never()
+    with pytest.raises(ProductNotFound, match="rate-limiting requests; try again in 2 minutes"):
+        await ProductIdentifier(client, pages=pages).identify(URL)
+
+
+async def test_store_page_falls_back_to_http_when_browser_unavailable() -> None:
+    page = (FIXTURES / "eonfit_product.html").read_text(encoding="utf-8")
+    pages = FakePages(error=BrowserError("the browser could not be started"))
+    identifier, seen = _identifier({URL: httpx.Response(200, text=page)})
+    product = await ProductIdentifier(identifier._client, pages=pages).identify(URL)
+    assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
+    assert seen == [URL]

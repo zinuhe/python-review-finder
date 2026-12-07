@@ -2,7 +2,7 @@
 
 A local tool that collects reviews of a product in widening circles (Quebec, then Canada, then the USA) and writes a Spanish report to help decide a purchase. Everything runs on your machine with Ollama.
 
-> Status: the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network, Chrome or Ollama. A real end-to-end run has not happened yet because the network was blocked while this was written; expect rough edges on the first one, Amazon above all.
+> Status: the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network, the browser or Ollama. The first real run (2026-12-07, Eonfit through Brave, 55 Judge.me reviews) produced a full report; Amazon is still unverified against live pages and the summaries need tuning (see `docs/ESTADO.md`).
 
 ## How it works
 
@@ -16,7 +16,7 @@ Sources (`app/sources/`):
 
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `reddit.py`: Reddit threads that mention the product.
-- `amazon.py`: amazon.ca (Quebec, Canada) and amazon.com (USA) reviews, read in a dedicated Chrome where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
+- `amazon.py`: amazon.ca (Quebec, Canada) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
 
 Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL. Give it any other store and the Amazon sources search Amazon by brand and model; they use the first result whose title has the brand and a model token (like "E2" or "2.0"), and return nothing rather than guess when none matches.
 
@@ -41,18 +41,18 @@ Ollama must be running (`ollama serve`, or the menu bar app). The 16k alias exis
 
 ### Amazon: sign in once, by hand
 
-Amazon review pages need a signed-in account. The tool drives your real Google Chrome (`/Applications/Google Chrome.app`) with a **separate profile** in `~/.review-finder/chrome-profile` (outside the repo) through Chrome's remote-debugging port (9222; `REVIEW_FINDER_CHROME_DEBUG_PORT` changes it). Playwright only connects to that Chrome, so `playwright install` is not needed.
+Some pages need a real browser: Amazon review pages need a signed-in account, and some stores (Eonfit, for one) answer 429 to plain HTTP clients. The tool drives a real Chromium browser, **Brave** by default (`~/Applications` or `/Applications`; `REVIEW_FINDER_BROWSER_EXECUTABLE` picks another, such as Google Chrome), with a **separate profile** in `~/.review-finder/browser-profile` (outside the repo) through its remote-debugging port (9222; `REVIEW_FINDER_BROWSER_DEBUG_PORT` changes it). Store pages and their Shopify `.json` are read through it; Judge.me's own widget API stays plain HTTP. Playwright only connects to that browser, so `playwright install` is not needed.
 
 ```
-.venv/bin/review-finder login                # opens amazon.ca in the dedicated Chrome
+.venv/bin/review-finder login                # opens amazon.ca in the dedicated browser
 .venv/bin/review-finder login --market com   # amazon.com
 ```
 
-Sign in there yourself, including 2FA. The tool never types, reads or stores your password, codes or cookies: they stay in that Chrome profile. You can leave the window open; if you close it, the next `run` starts it again with the same profile. `run` disconnects at the end but leaves Chrome open.
+Sign in there yourself, including 2FA. The tool never types, reads or stores your password, codes or cookies: they stay in that browser profile. You can leave the window open; if you close it, the next `run` starts it again with the same profile. `run` disconnects at the end but leaves the browser open.
 
 - **Signed out**: the Amazon sources are reported as unavailable with "run `review-finder login --market ca`".
 - **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later.
-- **Chrome cannot start** (not installed, port busy): the Amazon sources are unavailable and the run continues with the other sources.
+- **The browser cannot start** (not installed, port busy): the Amazon sources are unavailable, store pages are fetched over plain HTTP instead, and the run continues.
 - **Low rate**: 3 seconds before every Amazon page load and at most 5 review pages per product and market.
 
 ## Using it
@@ -78,9 +78,9 @@ URL=https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca
 - **Connection refused / "Could not reach Ollama"**: Ollama is not running. Start it with `ollama serve` (or the menu bar app) and retry.
 - **"Model ... not found" / model not found**: the 16k alias was not created. Run `ollama pull qwen3:14b` and `ollama create qwen3:14b-16k -f Modelfile`, then check with `ollama list`.
 - **Exit code 2, "no se pudo generar el resumen" in the report**: the model answered but its output was rejected or the call failed mid-run; rerun with `--verbose` to see the traceback.
-- **Amazon "asks to sign in"**: run `review-finder login --market ca` (or `com`) and sign in in the Chrome window.
-- **"Chrome did not open its debugging port"**: another Chrome is already using `~/.review-finder/chrome-profile` without the debugging port. Quit that Chrome window and run again. A failed start is not retried within the same run.
-- **"could not connect to Chrome at http://127.0.0.1:9222"**: another program may use port 9222; set `REVIEW_FINDER_CHROME_DEBUG_PORT` to a free port.
+- **Amazon "asks to sign in"**: run `review-finder login --market ca` (or `com`) and sign in in the browser window.
+- **"the browser did not open its debugging port"**: another window of that browser is already using `~/.review-finder/browser-profile` without the debugging port. Quit it and run again. A failed start is not retried within the same run.
+- **"could not connect to the browser at http://127.0.0.1:9222"**: another program may use port 9222; set `REVIEW_FINDER_BROWSER_DEBUG_PORT` to a free port.
 - **`review-finder: command not found`**: run `.venv/bin/pip install -e .` (or use `.venv/bin/python -m app.cli`).
 
 Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
@@ -96,7 +96,7 @@ Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
 - Fake-review signals are signals, not verdicts: the report flags patterns, it does not say a review is fake.
 - The first model call is slow while Ollama loads qwen3:14b into memory; Ollama unloads it after its default keep-alive (5 minutes idle).
 - Amazon is implemented but **unverified against live pages**: its selectors (all in `SELECTORS` at the top of `app/sources/amazon.py`) and test fixtures were written from Amazon's known markup without loading a real Amazon page. Check them on the first manual run. Amazon's HTML changes often, so this source is fragile; when reviews are present but none parse, it reports an error instead of an empty result.
-- Amazon needs a dedicated Chrome profile signed in by hand, stops on a CAPTCHA, and automating your account may go against Amazon's terms: that call is yours.
+- Amazon needs the dedicated browser profile signed in by hand, stops on a CAPTCHA, and automating your account may go against Amazon's terms: that call is yours.
 - The Amazon search match (brand + model token) can miss a product listed under a different brand spelling, and an ASIN from an amazon.ca URL is reused on amazon.com, where it may not exist.
 
 See `docs/design.md` for the design and `docs/ESTADO.md` for status and next steps.

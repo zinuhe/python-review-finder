@@ -3,10 +3,9 @@ from pathlib import Path
 import pytest
 
 from app.browser import (
-    CHROME_EXECUTABLE,
-    ChromeSession,
+    DedicatedBrowser,
     LoadedPage,
-    chrome_command,
+    browser_command,
 )
 from app.config import Settings
 from app.errors import BrowserError, CaptchaDetected
@@ -22,6 +21,10 @@ class FakeHandle:
     async def load(self, url: str) -> LoadedPage:
         self.loaded.append(url)
         return self.pages.get(url, LoadedPage(url=url, html="<html></html>"))
+
+    async def read(self, url: str) -> LoadedPage:
+        self.loaded.append(url)
+        return self.pages.get(url, LoadedPage(url=url, html="{}"))
 
     async def show(self, url: str) -> None:
         self.shown.append(url)
@@ -52,9 +55,9 @@ async def _no_sleep(_: float) -> None:
     return None
 
 
-def _session(tmp_path: Path, recorder: Recorder) -> ChromeSession:
-    return ChromeSession(
-        Settings(data_dir=tmp_path, chrome_debug_port=9333),
+def _session(tmp_path: Path, recorder: Recorder) -> DedicatedBrowser:
+    return DedicatedBrowser(
+        Settings(data_dir=tmp_path, browser_debug_port=9333),
         launcher=recorder.launch,
         connect=recorder.connect,
         probe=recorder.probe,
@@ -62,31 +65,31 @@ def _session(tmp_path: Path, recorder: Recorder) -> ChromeSession:
     )
 
 
-def test_chrome_command_uses_dedicated_profile_and_debug_port(tmp_path: Path) -> None:
-    settings = Settings(data_dir=tmp_path, chrome_debug_port=9333)
-    assert chrome_command(settings) == [
-        CHROME_EXECUTABLE,
+def test_browser_command_uses_dedicated_profile_and_debug_port(tmp_path: Path) -> None:
+    brave = tmp_path / "Brave Browser"
+    settings = Settings(data_dir=tmp_path, browser_debug_port=9333, browser_executable=brave)
+    assert browser_command(settings) == [
+        str(brave),
         "--remote-debugging-port=9333",
-        f"--user-data-dir={tmp_path / 'chrome-profile'}",
+        f"--user-data-dir={tmp_path / 'browser-profile'}",
         "--no-first-run",
         "--no-default-browser-check",
     ]
-    assert CHROME_EXECUTABLE == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
-async def test_open_launches_chrome_when_port_is_free(tmp_path: Path) -> None:
+async def test_open_launches_browser_when_port_is_free(tmp_path: Path) -> None:
     recorder = Recorder(listening=[False, False, True])
     session = _session(tmp_path, recorder)
     handle = await session.open()
     assert handle is recorder.handle
     assert recorder.launched == [
-        chrome_command(Settings(data_dir=tmp_path, chrome_debug_port=9333))
+        browser_command(Settings(data_dir=tmp_path, browser_debug_port=9333))
     ]
     assert recorder.endpoints == ["http://127.0.0.1:9333"]
-    assert (tmp_path / "chrome-profile").is_dir()
+    assert (tmp_path / "browser-profile").is_dir()
 
 
-async def test_open_reuses_running_chrome_and_connects_once(tmp_path: Path) -> None:
+async def test_open_reuses_running_browser_and_connects_once(tmp_path: Path) -> None:
     recorder = Recorder(listening=[True])
     session = _session(tmp_path, recorder)
     await session.open()
@@ -95,25 +98,25 @@ async def test_open_reuses_running_chrome_and_connects_once(tmp_path: Path) -> N
     assert recorder.endpoints == ["http://127.0.0.1:9333"]
 
 
-async def test_open_fails_when_chrome_never_listens(tmp_path: Path) -> None:
+async def test_open_fails_when_browser_never_listens(tmp_path: Path) -> None:
     recorder = Recorder(listening=[False])
     with pytest.raises(BrowserError, match="9333"):
         await _session(tmp_path, recorder).open()
 
 
-async def test_open_fails_when_chrome_cannot_be_launched(tmp_path: Path) -> None:
+async def test_open_fails_when_browser_cannot_be_launched(tmp_path: Path) -> None:
     def missing(command: list[str]) -> None:
         raise FileNotFoundError(command[0])
 
     recorder = Recorder(listening=[False])
-    session = ChromeSession(
+    session = DedicatedBrowser(
         Settings(data_dir=tmp_path),
         launcher=missing,
         connect=recorder.connect,
         probe=recorder.probe,
         sleep=_no_sleep,
     )
-    with pytest.raises(BrowserError, match="Chrome"):
+    with pytest.raises(BrowserError, match="browser could not be started"):
         await session.open()
 
 
@@ -122,7 +125,7 @@ async def test_connect_failure_is_a_browser_error(tmp_path: Path) -> None:
         raise ConnectionRefusedError(endpoint)
 
     recorder = Recorder(listening=[True])
-    session = ChromeSession(
+    session = DedicatedBrowser(
         Settings(data_dir=tmp_path), connect=refuse, probe=recorder.probe, sleep=_no_sleep
     )
     with pytest.raises(BrowserError):
@@ -179,13 +182,31 @@ async def test_failed_connect_is_remembered(tmp_path: Path) -> None:
         raise ConnectionRefusedError(endpoint)
 
     recorder = Recorder(listening=[True])
-    session = ChromeSession(
-        Settings(data_dir=tmp_path, chrome_debug_port=9333),
+    session = DedicatedBrowser(
+        Settings(data_dir=tmp_path, browser_debug_port=9333),
         connect=refuse,
         probe=recorder.probe,
         sleep=_no_sleep,
     )
     for _ in range(2):
-        with pytest.raises(BrowserError, match="REVIEW_FINDER_CHROME_DEBUG_PORT"):
+        with pytest.raises(BrowserError, match="REVIEW_FINDER_BROWSER_DEBUG_PORT"):
             await session.open()
     assert attempts == ["http://127.0.0.1:9333"]
+
+
+async def test_read_returns_the_raw_body_and_respects_stop(tmp_path: Path) -> None:
+    recorder = Recorder(listening=[True])
+    recorder.handle.pages["https://shop.example/p.json"] = LoadedPage(
+        url="https://shop.example/p.json", html='{"product": {"id": 1}}', status=200
+    )
+    session = _session(tmp_path, recorder)
+    page = await session.read("https://shop.example/p.json")
+    assert page.html == '{"product": {"id": 1}}'
+    assert page.status == 200
+    session.stop(CaptchaDetected("robot check"))
+    with pytest.raises(CaptchaDetected):
+        await session.read("https://shop.example/p.json")
+
+
+def test_loaded_page_status_defaults_to_200() -> None:
+    assert LoadedPage(url="u", html="h").status == 200

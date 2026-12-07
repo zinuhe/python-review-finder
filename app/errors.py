@@ -24,7 +24,7 @@ class CaptchaDetected(ReviewFinderError):
 
 
 class BrowserError(ReviewFinderError):
-    """The dedicated Chrome could not be started, reached or driven."""
+    """The dedicated browser could not be started, reached or driven."""
 
 
 class ModelUnavailable(ReviewFinderError):

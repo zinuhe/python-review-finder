@@ -5,10 +5,18 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 ## Estado actual
 
 - Tareas 1 a 11 y 13 del plan v1 terminadas; tarea 12 (Amazon): **código hecho, checkpoint manual con login pendiente**. Componentes: settings, modelos, caché, fuentes (Judge.me, Reddit, Amazon), identificación del producto, resumidor (PydanticAI + Ollama), reporte en Markdown, orquestador, CLI (Typer) y docs.
-- Tarea 12 (2026-12-07): `app/browser.py` (`ChromeSession`: Chrome dedicado por CDP) y `app/sources/amazon.py` (amazon.ca para Quebec y Canadá, amazon.com para EE. UU.), comando `review-finder login`. **Amazon no está verificado contra páginas reales**: los selectores (todos en `SELECTORS`) y las fixtures `tests/fixtures/amazon_*.html` se escribieron a mano a partir del markup conocido de Amazon, sin cargar ninguna página de Amazon.
+- Tarea 12 (2026-12-07): `app/browser.py` (`DedicatedBrowser`: navegador dedicado por CDP) y `app/sources/amazon.py` (amazon.ca para Quebec y Canadá, amazon.com para EE. UU.), comando `review-finder login`. **Amazon no está verificado contra páginas reales**: los selectores (todos en `SELECTORS`) y las fixtures `tests/fixtures/amazon_*.html` se escribieron a mano a partir del markup conocido de Amazon, sin cargar ninguna página de Amazon.
 - Ola de correcciones de la revisión final (2026-12-07) aplicada: hallazgos 1-10 y 12-15 de `.superpowers/sdd/plan/final-findings.md` (detalle en `final-fix-report.md`, misma carpeta).
-- Tests: 264 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
-- El pipeline está probado solo con fixtures. **Todavía no hubo una corrida real**: la VPN bloquea el DNS (de sistema y 1.1.1.1:53); la CLI maneja el fallo con un mensaje claro y exit 1.
+- Tests: 278 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
+- **Primera corrida real (2026-12-07)**, Eonfit sin VPN: el reporte salió completo con 55 reviews de Judge.me (1 de Quebec), 9 fotos, Reddit 403 y Amazon pidiendo login. Para llegar ahí:
+  - La tienda respondía 429 a cualquier cliente HTTP de Python (con User-Agent de Chrome o uno honesto), aunque `curl` recibía 200. Ahora la página del producto y su `.json` de Shopify se leen con el navegador dedicado (Brave por defecto); si el navegador no arranca, se piden por HTTP.
+  - El User-Agent es uno solo y honesto: `USER_AGENT` en `app/http.py` (`python-review-finder/0.1 (personal research tool)`).
+- Problemas de calidad vistos en esa corrida (pendientes):
+  - El 14B juntó casi todo "A favor" de Canadá en un solo punto que cita las 55 reviews: hace falta pedir un punto por idea y limitar las citas por punto.
+  - "Señales de reviews falsas" salió con el texto `r30` (un alias, no una frase): el validador debería rechazar afirmaciones que sean solo alias.
+  - Judge.me no da enlace por review: todas las citas apuntan a la página del producto, y el reporte repite esa URL decenas de veces.
+  - La review 30 tiene como texto "FALSE": revisar si es real o un fallo de lectura.
+  - pydantic-ai imprime su banner en la salida (se quita con `PYDANTIC_AI_NO_BANNER=1`).
 - Fuentes registradas: Judge.me (tiendas Shopify), Reddit (hoy devuelve 403 sin OAuth, sale como "no disponible"), amazon.ca y amazon.com.
 - Círculo EE. UU.: el orquestador pregunta primero a las fuentes de tienda (amazon.com); si ninguna devuelve reseñas, anota sus errores como no disponibles y salta el círculo entero (sin Reddit ni resumen). Si hay reseñas, suma las fuentes no-tienda y resume.
 - No hay commits (regla de Jimmy): el trabajo aceptado queda en el índice de git.
@@ -35,15 +43,15 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 - La CLI informa por separado las fuentes no disponibles y los pasos del modelo que fallaron. Los errores se registran con traceback (DEBUG para `SourceError`, WARNING para lo demás).
 - `pip install -e .` instala el comando `review-finder`; `report-*.md` está en `.gitignore`.
 - Amazon (tarea 12):
-  - Chrome real con perfil propio en `~/.review-finder/chrome-profile`, lanzado con `--remote-debugging-port` si nadie escucha en el puerto; Playwright `connect_over_cdp`. `close()` solo desconecta: Chrome queda abierto. Una sola `ChromeSession` compartida por amazon.ca y amazon.com, abierta al primer uso y cerrada al final de `run`/`identify`.
+  - Navegador Chromium real (Brave por defecto, `REVIEW_FINDER_BROWSER_EXECUTABLE`) con perfil propio en `~/.review-finder/browser-profile`, lanzado con `--remote-debugging-port` si nadie escucha en el puerto; Playwright `connect_over_cdp`. `close()` solo desconecta: el navegador queda abierto. Una sola `DedicatedBrowser` compartida por amazon.ca y amazon.com, abierta al primer uso y cerrada al final de `run`/`identify`.
   - Login a mano con `review-finder login [--market ca|com]` (abre "Tu cuenta", que manda al formulario de login). El código nunca toca contraseñas, 2FA ni cookies.
-  - Página de login → `LoginRequired` ("run `review-finder login --market ca`"); la fuente lo recuerda y no vuelve a cargar. CAPTCHA → `CaptchaDetected` y la sesión queda detenida para el resto de la corrida (ninguna fuente Amazon vuelve a cargar). Nunca se intenta resolver ni esquivar. Chrome que no arranca → `SourceError` (Amazon "no disponible"), la corrida sigue.
+  - Página de login → `LoginRequired` ("run `review-finder login --market ca`"); la fuente lo recuerda y no vuelve a cargar. CAPTCHA → `CaptchaDetected` y la sesión queda detenida para el resto de la corrida (ninguna fuente Amazon vuelve a cargar). Nunca se intenta resolver ni esquivar. Navegador que no arranca → `SourceError` (Amazon "no disponible"), la corrida sigue.
   - El orquestador registra `LoginRequired`/`CaptchaDetected` como fallos esperados (DEBUG), igual que `SourceError`, para no mostrar un traceback.
   - Ritmo: 3 s antes de cada carga (sleep inyectable), máximo 5 páginas de reseñas por producto y mercado; la paginación para cuando una página no aporta reseñas nuevas o no tiene enlace "Next page". Quebec y Canadá reutilizan las páginas ya leídas de amazon.ca.
   - ASIN: de `Product.identifiers["asin"]`; si no está, búsqueda en Amazon por marca + título y primer resultado con la marca y un token de modelo (con dígito; si el título no tiene, dos palabras de 4+ letras). Sin coincidencia o sin marca → `[]`.
-  - URL de Amazon (`/dp/` o `/gp/product/`): `identified_by="asin"`; título y marca de la página con Chrome; sin Chrome, título desde el slug de la URL. Nunca se pide con httpx.
+  - URL de Amazon (`/dp/` o `/gp/product/`): `identified_by="asin"`; título y marca de la página con el navegador; sin navegador, título desde el slug de la URL. Nunca se pide con httpx.
   - Filtro por país: amazon.ca solo conserva reseñas "Reviewed in Canada" y amazon.com solo las de Estados Unidos (las de país desconocido se conservan); después, Quebec aplica `is_quebec`.
-  - Un arranque o conexión fallida de Chrome se recuerda (no se relanza en cada carga). CDP y sonda en 127.0.0.1.
+  - Un arranque o conexión fallida del navegador se recuerda (no se relanza en cada carga). CDP y sonda en 127.0.0.1.
   - CAPTCHA al identificar el producto: se detiene la sesión y se identifica por la URL.
   - Token de modelo para la búsqueda: letra y dígito (no "2" ni "50"). El id de reseña pierde el prefijo `customer_review-`.
   - Filtro de Quebec compartido con Judge.me en `app/sources/language.py`.

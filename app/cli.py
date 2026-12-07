@@ -7,7 +7,7 @@ from typing import Annotated, Protocol
 import httpx
 import typer
 
-from app.browser import ChromeSession
+from app.browser import DedicatedBrowser
 from app.cache import FileCache, product_key
 from app.config import Settings, get_settings
 from app.errors import ReviewFinderError
@@ -45,24 +45,24 @@ class Identifier(Protocol):
 
 
 class BrowserSession(Protocol):
-    """What the CLI needs from ChromeSession (tests pass a fake)."""
+    """What the CLI needs from DedicatedBrowser (tests pass a fake)."""
 
     async def show(self, url: str) -> None: ...
 
     async def close(self) -> None: ...
 
 
-def build_session(settings: Settings) -> ChromeSession:
-    """The dedicated Chrome, opened lazily on the first Amazon page."""
-    return ChromeSession(settings)
+def build_session(settings: Settings) -> DedicatedBrowser:
+    """The dedicated browser, opened lazily on the first Amazon page."""
+    return DedicatedBrowser(settings)
 
 
 def build_sources(
-    settings: Settings, client: httpx.AsyncClient, session: ChromeSession | None = None
+    settings: Settings, client: httpx.AsyncClient, session: DedicatedBrowser | None = None
 ) -> list[ReviewSource]:
     """The registered sources. Reddit's USA circle has no subreddits: it searches all of Reddit.
 
-    Both Amazon markets share one Chrome session; if Chrome cannot start they are unavailable.
+    Both Amazon markets share one browser session; if the browser cannot start they are unavailable.
     """
     reddit = RedditSource(
         client,
@@ -72,27 +72,29 @@ def build_sources(
             Circle.USA: [],
         },
     )
-    chrome = session or build_session(settings)
+    browser = session or build_session(settings)
     return [
-        JudgeMeSource(client),
+        JudgeMeSource(client, pages=browser),
         reddit,
-        AmazonSource(chrome, Market.CA),
-        AmazonSource(chrome, Market.COM),
+        AmazonSource(browser, Market.CA),
+        AmazonSource(browser, Market.COM),
     ]
 
 
-def build_identifier(client: httpx.AsyncClient, session: ChromeSession | None = None) -> Identifier:
+def build_identifier(
+    client: httpx.AsyncClient, session: DedicatedBrowser | None = None
+) -> Identifier:
     return ProductIdentifier(client, pages=session)
 
 
 def build_finder(
-    settings: Settings, client: httpx.AsyncClient, session: ChromeSession | None = None
+    settings: Settings, client: httpx.AsyncClient, session: DedicatedBrowser | None = None
 ) -> Finder:
     """Composition root: the only place where the real components are wired together."""
-    chrome = session or build_session(settings)
+    browser = session or build_session(settings)
     return ReviewFinder(
-        ProductIdentifier(client, pages=chrome),
-        SourceRegistry(build_sources(settings, client, chrome)),
+        ProductIdentifier(client, pages=browser),
+        SourceRegistry(build_sources(settings, client, browser)),
         FileCache(settings.cache_dir),
         Summarizer(settings, client=client),
     )
@@ -134,7 +136,7 @@ async def _run(
             await finder.preflight()  # fail fast, before any source is queried
             return await finder.run(url, use_cache=use_cache)
     finally:
-        await session.close()  # disconnects; the dedicated Chrome stays open
+        await session.close()  # disconnects; the dedicated browser stays open
 
 
 def every_summary_failed(report: Report) -> bool:
@@ -235,17 +237,17 @@ def login_command(
         Market, typer.Option("--market", help="Amazon market: ca (amazon.ca) or com (amazon.com).")
     ] = Market.CA,
 ) -> None:
-    """Open Amazon's sign-in page in the dedicated Chrome so you can sign in by hand."""
+    """Open Amazon's sign-in page in the dedicated browser so you can sign in by hand."""
     settings = get_settings()
     try:
         asyncio.run(_login(build_session(settings), market))
     except ReviewFinderError as error:
         raise fail(str(error)) from error
     typer.echo(
-        f"Chrome is open on amazon.{market.value} with the dedicated profile "
-        f"({settings.chrome_profile_dir}).\n"
+        f"The dedicated browser is open on amazon.{market.value} with the dedicated profile "
+        f"({settings.browser_profile_dir}).\n"
         "Sign in there by hand, including any 2FA step. review-finder never types or stores "
-        "your password, codes or cookies; they stay in that Chrome profile.\n"
+        "your password, codes or cookies; they stay in that browser profile.\n"
         "Leave the window open (closing it is fine too: the next run starts it again), "
         "then run `review-finder run <url>`."
     )

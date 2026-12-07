@@ -29,24 +29,25 @@ each, with ``total_count`` rewritten to 4 so that pagination ends after page 2.
 """
 
 import html
+import json
+import logging
 import re
 from datetime import date
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from app.errors import SourceError
-from app.http import describe_http_error
+from app.browser import PageReader
+from app.errors import BrowserError, SourceError
+from app.http import USER_AGENT, describe_http_error, describe_status
 from app.models import Circle, Product, Review
 from app.sources.base import ReviewSource
 from app.sources.language import guess_language, is_quebec
 
+logger = logging.getLogger(__name__)
+
 _MAX_PER_PAGE = 30
 _WIDGET_URL = "https://cdn.judge.me/reviews/reviews_for_widget"
-_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-)
 _REVIEW_SPLIT = re.compile(r"(?=<div class='jdgm-rev )")
 _TAG = re.compile(r"<[^>]+>")
 # A Canadian Shopify locale as the first path segment: /en-ca/, /fr-ca/, ...
@@ -86,8 +87,17 @@ def _json_url(product_url: str) -> str:
 class JudgeMeSource(ReviewSource):
     name = "judge.me"
 
-    def __init__(self, client: httpx.AsyncClient, per_page: int = 30, max_pages: int = 50) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        per_page: int = 30,
+        max_pages: int = 50,
+        pages: PageReader | None = None,
+    ) -> None:
         self._client = client
+        # The store's own <url>.json goes through the dedicated browser when given (some stores
+        # refuse plain HTTP clients); Judge.me's CDN widget is always plain HTTP.
+        self._pages = pages
         self._per_page = min(per_page, _MAX_PER_PAGE)
         self._max_pages = max_pages
 
@@ -140,17 +150,35 @@ class JudgeMeSource(ReviewSource):
         return [r for r in reviews if circle is not Circle.QUEBEC or is_quebec(r)]
 
     async def _product_id(self, product_url: str) -> str:
-        payload = await self._get_json(_json_url(product_url), None)
+        payload = await self._store_json(_json_url(product_url))
         product = payload.get("product")
         product_id = product.get("id") if isinstance(product, dict) else None
         if not isinstance(product_id, int):
             raise SourceError(self.name, f"no Shopify product id at {_json_url(product_url)}")
         return str(product_id)
 
+    async def _store_json(self, url: str) -> dict[str, object]:
+        if self._pages is None:
+            return await self._get_json(url, None)
+        try:
+            page = await self._pages.read(url)
+        except BrowserError as error:
+            logger.warning("browser unavailable, fetching %s over HTTP: %s", url, error)
+            return await self._get_json(url, None)
+        if page.status >= 400:
+            raise SourceError(self.name, describe_status(url, page.status, page.retry_after))
+        try:
+            data = json.loads(page.html)
+        except ValueError as error:
+            raise SourceError(self.name, f"could not read {url}: {error}") from error
+        if not isinstance(data, dict):
+            raise SourceError(self.name, f"unexpected JSON from {url}")
+        return data
+
     async def _get_json(self, url: str, params: dict[str, str | int] | None) -> dict[str, object]:
         try:
             response = await self._client.get(
-                url, params=params, headers={"User-Agent": _USER_AGENT}, follow_redirects=True
+                url, params=params, headers={"User-Agent": USER_AGENT}, follow_redirects=True
             )
             response.raise_for_status()
             data = response.json()
