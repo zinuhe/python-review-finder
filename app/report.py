@@ -59,6 +59,21 @@ def _plain(text: str) -> str:
     return " ".join(text.casefold().split()).rstrip(".!;:")
 
 
+def origin_label(origin: str) -> str:
+    return ORIGINS.get(origin, origin)
+
+
+def circle_sections(summary: CircleSummary) -> list[tuple[str, list[Claim]]]:
+    """The summary's claim sections, in order; a complaint repeating a con is left out."""
+    con_texts = {_plain(c.text) for c in summary.cons}
+    complaints = [c for c in summary.recurring_complaints if _plain(c.text) not in con_texts]
+    return [
+        ("A favor", summary.pros),
+        ("En contra", summary.cons),
+        ("Quejas recurrentes", complaints),
+    ]
+
+
 def star_group(review: Review) -> str:
     if review.rating is None or 2 < review.rating < 4:
         return MIXED
@@ -70,7 +85,7 @@ def _newest_first(review: Review) -> tuple[int, int, str]:
     return (0 if review.date else 1, -day.toordinal(), review.id)
 
 
-class _Listing:
+class Listing:
     """Every review once, report-wide, grouped and numbered in the order it is printed.
 
     Built before the circles are rendered, so a claim's numbers point into the full list.
@@ -102,10 +117,14 @@ class _Listing:
     def group(self, rid: str) -> str:
         return SUSPECT if rid in self.reasons else star_group(self.reviews[rid])
 
-    def refs(self, claim: Claim) -> str:
+    def ref_numbers(self, claim: Claim) -> tuple[list[int], list[str]]:
+        """The claim's review numbers, ascending, and the ids that are not in the list."""
         known = sorted({self.numbers[r] for r in claim.review_ids if r in self.numbers})
-        refs = [str(n) for n in known]
-        refs += [f"`{r}`" for r in claim.review_ids if r not in self.numbers]
+        return known, [r for r in claim.review_ids if r not in self.numbers]
+
+    def refs(self, claim: Claim) -> str:
+        known, unknown = self.ref_numbers(claim)
+        refs = [str(n) for n in known] + [f"`{r}`" for r in unknown]
         if len(refs) > MAX_REFS:
             return f"{', '.join(refs[:MAX_REFS])} y {len(refs) - MAX_REFS} más"
         return ", ".join(refs)
@@ -155,7 +174,7 @@ class _Listing:
         if review.verified:
             meta.append("compra verificada")
         if review.origin:
-            meta.append(ORIGINS.get(review.origin, escape(review.origin)))
+            meta.append(escape(origin_label(review.origin)))
         lines = [f"**{self.numbers[review.id]}.** {' · '.join(meta)}", ""]
         if review.title:
             lines.append(f"> **{escape(review.title)}**")
@@ -191,7 +210,7 @@ class MarkdownReport:
         where = f"<{safe_url(product.url)}>" if is_web_url(product.url) else escape(product.url)
         lines = [f"# {escape(product.title)}", "", where, ""]
         lines += ["## Veredicto", "", escape(report.verdict), ""]
-        listing = _Listing(reviews, report.summaries)
+        listing = Listing(reviews, report.summaries)
         by_circle = {s.circle: s for s in report.summaries}
         for circle in CIRCLE_HEADINGS:
             if circle in by_circle:
@@ -210,7 +229,7 @@ class MarkdownReport:
         lines += ["", *listing.render(product.url)]
         return "\n".join(lines).rstrip() + "\n"
 
-    def _circle(self, summary: CircleSummary, rids: list[str], listing: _Listing) -> list[str]:
+    def _circle(self, summary: CircleSummary, rids: list[str], listing: Listing) -> list[str]:
         lines = [f"## {CIRCLE_HEADINGS[summary.circle]}", ""]
         if rids:
             lines += [listing.counts(rids), ""]
@@ -223,15 +242,7 @@ class MarkdownReport:
             ]
         if summary.evidence_count == 0:
             return [*lines, "Sin evidencia encontrada.", ""]
-        # The model often repeats a con word for word as a recurring complaint.
-        con_texts = {_plain(c.text) for c in summary.cons}
-        complaints = [c for c in summary.recurring_complaints if _plain(c.text) not in con_texts]
-        sections = [
-            ("A favor", summary.pros),
-            ("En contra", summary.cons),
-            ("Quejas recurrentes", complaints),
-        ]
-        for label, claims in sections:
+        for label, claims in circle_sections(summary):
             if claims:
                 lines += [f"### {label}", ""]
                 lines += [f"- {escape(c.text)} ({listing.refs(c)})" for c in claims]

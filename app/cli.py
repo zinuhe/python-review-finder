@@ -11,6 +11,7 @@ from app.browser import DedicatedBrowser
 from app.cache import FileCache, product_key
 from app.config import Settings, get_settings
 from app.errors import ReviewFinderError
+from app.html_report import HtmlReport
 from app.models import Circle, Product, Report, Review
 from app.orchestrator import ReviewFinder, is_model_failure
 from app.product import ProductIdentifier
@@ -162,11 +163,16 @@ def run_command(
     url: Annotated[str, typer.Argument(help="Product page URL.")],
     out: Annotated[
         Path | None,
-        typer.Option("--out", "-o", help="Report file. Default: ./report-<product key>.md"),
+        typer.Option(
+            "--out",
+            "-o",
+            help="Report file. Default: ./report-<product key>.md; the HTML page goes next to "
+            "it with the .html extension.",
+        ),
     ] = None,
     no_cache: Annotated[bool, typer.Option("--no-cache", help="Ignore cached reviews.")] = False,
 ) -> None:
-    """Collect the reviews, summarize them and write the Markdown report."""
+    """Collect the reviews, summarize them and write the report (Markdown and HTML page)."""
     if out is not None:
         check_output_path(out)
     settings = get_settings()
@@ -175,11 +181,14 @@ def run_command(
     except ReviewFinderError as error:
         raise fail(str(error)) from error
     path = out or Path(f"report-{product_key(report.product)}.md")
+    page = path.with_suffix(".html")
     try:
         path.write_text(MarkdownReport().render(report, reviews), encoding="utf-8")
+        page.write_text(HtmlReport().render(report, reviews), encoding="utf-8")
     except OSError as error:
         raise fail(f"Could not write the report to {path}: {error}") from error
     typer.echo(f"Report written to {path}")
+    typer.echo(f"Page written to {page}")
     sources = [u for u in report.unavailable if not is_model_failure(u)]
     model_steps = [u for u in report.unavailable if is_model_failure(u)]
     if sources:
