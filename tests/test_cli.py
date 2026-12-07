@@ -375,3 +375,11 @@ def test_login_reports_browser_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 1
     assert "Chrome could not be started" in result.output
     assert "Traceback" not in result.output
+
+
+def test_pydantic_ai_banner_is_turned_off() -> None:
+    import os
+
+    import app.cli  # noqa: F401  (importing the CLI sets it)
+
+    assert os.environ.get("PYDANTIC_AI_NO_BANNER") == "1"

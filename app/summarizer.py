@@ -1,4 +1,6 @@
 import logging
+import re
+from collections import defaultdict
 
 import httpx
 from pydantic import BaseModel
@@ -10,7 +12,7 @@ from pydantic_ai.settings import ModelSettings
 
 from app.config import Settings
 from app.errors import ModelUnavailable
-from app.models import Circle, CircleSummary, Claim, Product, Review
+from app.models import Circle, CircleSummary, Claim, Product, Review, Suspect
 
 # Approximate characters per model call: ~24k chars is about 6-8k tokens of reviews, which leaves
 # room for the instructions, the answer and Spanish text inside the 16k context.
@@ -21,6 +23,12 @@ OUTPUT_RETRIES = 2
 NO_EVIDENCE_VERDICT = "Sin evidencia suficiente para un veredicto."
 VERDICT_FAILED = "No se pudo generar el veredicto."
 PREFLIGHT_TIMEOUT = 5.0
+# A claim is one idea in one short sentence; longer texts are sent back once to be split.
+MAX_CLAIM_CHARS = 240
+# Hints computed by code for the model: dates shared by this many reviews, bodies this short.
+SAME_DAY_MIN = 3
+SHORT_BODY_CHARS = 10
+IMPORTED_ORIGIN = "another_provider"
 
 logger = logging.getLogger(__name__)
 
@@ -29,21 +37,29 @@ _COMMON_RULES = (
     "Si citas una reseña, conserva la cita en su idioma original y añade la traducción al español "
     "al lado. "
     "No inventes nada: usa solo lo que dicen las reseñas. "
-    "Cada afirmación (pros, contras, quejas recurrentes) debe citar en review_ids los ids "
-    "exactos de las reseñas que la respaldan, tal como aparecen entre corchetes. "
-    "Las señales de reseñas falsas (fake_signals) son indicios, no veredictos: descríbelas con "
-    "cautela y nunca afirmes que una reseña es falsa."
+    "Cada afirmación (pros, contras, quejas recurrentes) es UNA sola idea en una oración corta "
+    "(máximo 25 palabras); si hay varias ideas, escribe varias afirmaciones. "
+    "Cada afirmación cita en review_ids los ids exactos de las reseñas que respaldan esa idea, "
+    "tal como aparecen entre corchetes, y solo esas. "
+    "Nunca escribas ids (r1, r2...) dentro de los textos: van solo en review_ids y review_id. "
+    "fake_signals son patrones generales del conjunto de reseñas; suspects son reseñas concretas "
+    "que parecen sospechosas, cada una con su review_id y el motivo. Ambos son indicios, no "
+    "veredictos: descríbelos con cautela y nunca afirmes que una reseña es falsa. "
+    "Las pistas calculadas por código son indicios: úsalas con criterio; que una reseña sea "
+    "importada de otra plataforma no basta para marcarla. "
+    "El idioma tampoco es señal: en Quebec se escribe en francés."
 )
 SUMMARIZE_INSTRUCTIONS = (
     "Resumes reseñas de un producto para un círculo de compradores. "
     "Cada reseña tiene el formato: [id] (puntuación, fecha, fuente) título — texto. "
-    "Devuelve pros, contras, quejas recurrentes y señales de reseñas falsas. " + _COMMON_RULES
+    "Devuelve pros, contras, quejas recurrentes, señales generales de reseñas falsas "
+    "(fake_signals) y reseñas sospechosas (suspects). " + _COMMON_RULES
 )
 MERGE_INSTRUCTIONS = (
     "Recibes varios resúmenes parciales de reseñas del mismo producto y círculo. "
     "Combínalos en un solo resumen: une las afirmaciones repetidas, conserva los review_ids de "
-    "cada una y no pierdas quejas recurrentes ni señales de reseñas falsas importantes. "
-    + _COMMON_RULES
+    "cada una y no pierdas quejas recurrentes, señales de reseñas falsas ni reseñas "
+    "sospechosas (las líneas SOSPECHOSA [id]: motivo). " + _COMMON_RULES
 )
 VERDICT_INSTRUCTIONS = (
     "Recibes los resúmenes de un producto por círculo (Quebec, Canadá, USA). "
@@ -60,6 +76,7 @@ class _CircleDraft(BaseModel):
     cons: list[Claim]
     recurring_complaints: list[Claim]
     fake_signals: list[str]
+    suspects: list[Suspect] = []
 
 
 class _VerdictDraft(BaseModel):
@@ -67,31 +84,91 @@ class _VerdictDraft(BaseModel):
     contradictions: list[str]
 
 
-def _check_ids(ctx: RunContext[frozenset[str]], output: _CircleDraft) -> _CircleDraft:
-    """Claims may cite only the aliases (r1, r2, ...) shown in this call's input.
+_ALIAS = re.compile(r"\br\d+\b")
+_EMPTY_BRACKETS = re.compile(r"[(\[](?:[\s,;]|\by\b|\band\b)*[)\]]")
+_TRAILING_JOINERS = re.compile(r"(?:[\s,;:]|\by\b|\band\b)+$")
 
-    Unknown aliases trigger a retry; on the final attempt the claims that cite them are dropped
-    instead, so one invented citation does not cost the whole circle its summary.
-    """
-    claims = [*output.pros, *output.cons, *output.recurring_complaints]
-    unknown = sorted({rid for claim in claims for rid in claim.review_ids} - ctx.deps)
-    if not unknown:
-        return output
-    if ctx.retry < ctx.max_retries:
-        raise ModelRetry(
+
+def _has_alias(text: str, known: frozenset[str]) -> bool:
+    """True if ``text`` names one of this call's aliases ("r17" in "llantas r17" may not be one)."""
+    return any(token in known for token in _ALIAS.findall(text))
+
+
+def _strip_aliases(text: str, known: frozenset[str]) -> str:
+    """Remove this call's aliases and the punctuation they leave; other texts stay as they are."""
+    if not _has_alias(text, known):
+        return text
+    cleaned = _ALIAS.sub(lambda m: "" if m.group() in known else m.group(), text)
+    cleaned = _EMPTY_BRACKETS.sub("", cleaned)
+    cleaned = " ".join(_TRAILING_JOINERS.sub("", cleaned).split())
+    return cleaned if re.search(r"\w", cleaned) else ""
+
+
+def _claims(draft: _CircleDraft) -> list[Claim]:
+    return [*draft.pros, *draft.cons, *draft.recurring_complaints]
+
+
+def _problems(draft: _CircleDraft, known: frozenset[str], check_length: bool) -> list[str]:
+    cited = {rid for claim in _claims(draft) for rid in claim.review_ids}
+    cited |= {suspect.review_id for suspect in draft.suspects}
+    problems: list[str] = []
+    if unknown := sorted(cited - known):
+        problems.append(
             f"These review_ids are not in the input: {unknown}. "
             "Cite only ids exactly as they appear in square brackets."
         )
-    logger.warning("dropping claims that cite unknown review ids: %s", unknown)
+    texts = [c.text for c in _claims(draft)] + draft.fake_signals
+    texts += [s.reason for s in draft.suspects]
+    if with_ids := [t for t in texts if _has_alias(t, known)]:
+        problems.append(
+            f"These texts contain review ids: {with_ids}. Never write ids inside a text: they "
+            "go only in review_ids and review_id."
+        )
+    long = [c.text for c in _claims(draft) if len(c.text) > MAX_CLAIM_CHARS]
+    if check_length and long:
+        problems.append(
+            f"These claims are too long: {long}. Each claim is una sola idea in one short "
+            "sentence; split them into several claims."
+        )
+    return problems
 
-    def known(items: list[Claim]) -> list[Claim]:
-        return [c for c in items if set(c.review_ids) <= ctx.deps]
 
+def _check_draft(ctx: RunContext[frozenset[str]], output: _CircleDraft) -> _CircleDraft:
+    """Ids must be the aliases shown in this call; texts carry no ids; one idea per claim.
+
+    Problems trigger a retry; a long claim only the first time (retries are shared with
+    malformed answers, so length must not use them up). On the final attempt the summary is
+    cleaned instead of failing: claims and suspects citing unknown aliases are dropped, aliases
+    are removed from the texts that have them (texts left empty are dropped) and long claims
+    are kept as they are.
+    """
+    problems = _problems(output, ctx.deps, check_length=ctx.retry == 0)
+    if not problems:
+        return output
+    if ctx.retry < ctx.max_retries:
+        raise ModelRetry(" ".join(problems))
+    logger.warning("cleaning the model's summary on its final attempt: %s", " ".join(problems))
+
+    def claims(items: list[Claim]) -> list[Claim]:
+        kept = []
+        for claim in items:
+            text = _strip_aliases(claim.text, ctx.deps)
+            if text and set(claim.review_ids) <= ctx.deps:
+                kept.append(Claim(text=text, review_ids=claim.review_ids))
+        return kept
+
+    suspects = []
+    for suspect in output.suspects:
+        reason = _strip_aliases(suspect.reason, ctx.deps)
+        if reason and suspect.review_id in ctx.deps:
+            suspects.append(Suspect(review_id=suspect.review_id, reason=reason))
     return output.model_copy(
         update={
-            "pros": known(output.pros),
-            "cons": known(output.cons),
-            "recurring_complaints": known(output.recurring_complaints),
+            "pros": claims(output.pros),
+            "cons": claims(output.cons),
+            "recurring_complaints": claims(output.recurring_complaints),
+            "fake_signals": [t for s in output.fake_signals if (t := _strip_aliases(s, ctx.deps))],
+            "suspects": suspects,
         }
     )
 
@@ -106,7 +183,7 @@ def _draft_agent(model: Model, instructions: str) -> Agent[frozenset[str], _Circ
         model_settings=ModelSettings(extra_body={"reasoning_effort": "none"}),
         retries=OUTPUT_RETRIES,
     )
-    agent.output_validator(_check_ids)
+    agent.output_validator(_check_draft)
     return agent
 
 
@@ -143,11 +220,32 @@ def make_batches(
     return batches
 
 
+def review_hints(items: list[tuple[str, Review]]) -> list[str]:
+    """Patterns code can see for sure, handed to the model as hints (never as proof)."""
+    by_day: dict[str, list[str]] = defaultdict(list)
+    for alias, review in items:
+        if review.date:
+            by_day[review.date.isoformat()].append(alias)
+    hints = [
+        f"{len(aliases)} reseñas con la misma fecha {day}: {', '.join(aliases)}"
+        for day, aliases in sorted(by_day.items())
+        if len(aliases) >= SAME_DAY_MIN
+    ]
+    if short := [a for a, r in items if len(r.body.strip()) < SHORT_BODY_CHARS]:
+        hints.append(f"Texto muy corto: {', '.join(short)}")
+    if imported := [a for a, r in items if r.origin == IMPORTED_ORIGIN]:
+        hints.append(
+            f"{len(imported)} de {len(items)} reseñas importadas de otra plataforma: "
+            + ", ".join(imported)
+        )
+    return hints
+
+
 def ollama_hint(model_name: str) -> str:
     return f"Is Ollama running? Did you run `ollama create {model_name} -f Modelfile`?"
 
 
-def _format_draft(index: int, draft: _CircleDraft) -> str:
+def _format_draft(index: int, draft: _CircleDraft, suspect_ids: bool = True) -> str:
     def claims(label: str, items: list[Claim]) -> list[str]:
         return [f"{label}: {c.text} [{', '.join(c.review_ids)}]" for c in items]
 
@@ -157,6 +255,10 @@ def _format_draft(index: int, draft: _CircleDraft) -> str:
         *claims("CONTRA", draft.cons),
         *claims("QUEJA", draft.recurring_complaints),
         *(f"SEÑAL: {s}" for s in draft.fake_signals),
+        *(
+            f"SOSPECHOSA [{s.review_id}]: {s.reason}" if suspect_ids else f"SOSPECHOSA: {s.reason}"
+            for s in draft.suspects
+        ),
     ]
     return "\n".join(lines)
 
@@ -222,11 +324,20 @@ class Summarizer:
         lines_by_alias = [
             (alias, format_review(r, alias)) for (alias, r) in zip(real_ids, reviews, strict=True)
         ]
+        reviews_by_alias = dict(zip(real_ids, reviews, strict=True))
         drafts: list[_CircleDraft] = []
         for batch in make_batches(lines_by_alias):
             aliases = frozenset(alias for alias, _ in batch)
             lines = "\n".join(line for _, line in batch)
-            result = await self._summarize_agent.run(header + lines, deps=aliases)
+            hints = review_hints([(alias, reviews_by_alias[alias]) for alias, _ in batch])
+            hint_block = (
+                "Pistas calculadas por código (indicios, no pruebas):\n"
+                + "\n".join(f"- {hint}" for hint in hints)
+                + "\n\n"
+                if hints
+                else ""
+            )
+            result = await self._summarize_agent.run(header + hint_block + lines, deps=aliases)
             drafts.append(result.output)
         if len(drafts) == 1:
             final = drafts[0]
@@ -249,7 +360,7 @@ class Summarizer:
             return NO_EVIDENCE_VERDICT, []
         prompt = f"Producto: {product.title}\n\n" + "\n\n".join(
             f"Círculo {s.circle.value} ({s.evidence_count} reseñas)\n"
-            + _format_draft(0, _as_draft(s))
+            + _format_draft(0, _as_draft(s), suspect_ids=False)
             for s in usable
         )
         result = await self._verdict_agent.run(prompt)
@@ -264,6 +375,7 @@ class Summarizer:
             recurring_complaints=draft.recurring_complaints if draft else [],
             fake_signals=draft.fake_signals if draft else [],
             evidence_count=evidence_count,
+            suspects=draft.suspects if draft else [],
         )
 
 
@@ -281,6 +393,14 @@ def _resolve(draft: _CircleDraft, real_ids: dict[str, str]) -> _CircleDraft:
             "pros": claims(draft.pros),
             "cons": claims(draft.cons),
             "recurring_complaints": claims(draft.recurring_complaints),
+            "suspects": list(
+                {
+                    (real_ids[s.review_id], s.reason): Suspect(
+                        review_id=real_ids[s.review_id], reason=s.reason
+                    )
+                    for s in draft.suspects
+                }.values()
+            ),
         }
     )
 
@@ -291,4 +411,5 @@ def _as_draft(summary: CircleSummary) -> _CircleDraft:
         cons=summary.cons,
         recurring_complaints=summary.recurring_complaints,
         fake_signals=summary.fake_signals,
+        suspects=summary.suspects,
     )

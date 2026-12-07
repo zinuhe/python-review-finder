@@ -36,6 +36,9 @@ class Review(Frozen):
     verified: bool | None
     photo_urls: list[str]
     url: str | None
+    # How the source says it got the review, e.g. Judge.me's "another_provider" (imported from
+    # another platform), "store_visitor" or "store_invitation". None when the source does not say.
+    origin: str | None = None
 
     @model_validator(mode="after")
     def _id_has_source_prefix(self) -> Self:
@@ -56,6 +59,13 @@ class Claim(Frozen):
     review_ids: list[str] = Field(min_length=1)
 
 
+class Suspect(Frozen):
+    """A review the model finds suspicious, with its reason (a hint, never a verdict)."""
+
+    review_id: str
+    reason: str = Field(min_length=1)
+
+
 class CircleSummary(Frozen):
     circle: Circle
     pros: list[Claim]
@@ -63,6 +73,7 @@ class CircleSummary(Frozen):
     recurring_complaints: list[Claim]
     fake_signals: list[str]
     evidence_count: int
+    suspects: list[Suspect] = []
     # True when the circle had reviews but the model could not summarize them.
     summary_failed: bool = False
 

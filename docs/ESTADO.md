@@ -7,16 +7,22 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 - Tareas 1 a 11 y 13 del plan v1 terminadas; tarea 12 (Amazon): **código hecho, checkpoint manual con login pendiente**. Componentes: settings, modelos, caché, fuentes (Judge.me, Reddit, Amazon), identificación del producto, resumidor (PydanticAI + Ollama), reporte en Markdown, orquestador, CLI (Typer) y docs.
 - Tarea 12 (2026-12-07): `app/browser.py` (`DedicatedBrowser`: navegador dedicado por CDP) y `app/sources/amazon.py` (amazon.ca para Quebec y Canadá, amazon.com para EE. UU.), comando `review-finder login`. **Amazon no está verificado contra páginas reales**: los selectores (todos en `SELECTORS`) y las fixtures `tests/fixtures/amazon_*.html` se escribieron a mano a partir del markup conocido de Amazon, sin cargar ninguna página de Amazon.
 - Ola de correcciones de la revisión final (2026-12-07) aplicada: hallazgos 1-10 y 12-15 de `.superpowers/sdd/plan/final-findings.md` (detalle en `final-fix-report.md`, misma carpeta).
-- Tests: 278 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
+- Tests: 304 pasan (`pytest -q`); `ruff check .` y `mypy app` limpios.
 - **Primera corrida real (2026-12-07)**, Eonfit sin VPN: el reporte salió completo con 55 reviews de Judge.me (1 de Quebec), 9 fotos, Reddit 403 y Amazon pidiendo login. Para llegar ahí:
   - La tienda respondía 429 a cualquier cliente HTTP de Python (con User-Agent de Chrome o uno honesto), aunque `curl` recibía 200. Ahora la página del producto y su `.json` de Shopify se leen con el navegador dedicado (Brave por defecto); si el navegador no arranca, se piden por HTTP.
   - El User-Agent es uno solo y honesto: `USER_AGENT` en `app/http.py` (`python-review-finder/0.1 (personal research tool)`).
-- Problemas de calidad vistos en esa corrida (pendientes):
-  - El 14B juntó casi todo "A favor" de Canadá en un solo punto que cita las 55 reviews: hace falta pedir un punto por idea y limitar las citas por punto.
-  - "Señales de reviews falsas" salió con el texto `r30` (un alias, no una frase): el validador debería rechazar afirmaciones que sean solo alias.
-  - Judge.me no da enlace por review: todas las citas apuntan a la página del producto, y el reporte repite esa URL decenas de veces.
-  - La review 30 tiene como texto "FALSE": revisar si es real o un fallo de lectura.
-  - pydantic-ai imprime su banner en la salida (se quita con `PYDANTIC_AI_NO_BANNER=1`).
+- Calidad del reporte (2026-12-07, pedido de Jimmy: ver todas las reseñas agrupadas):
+  - El reporte lista **todas** las reseñas con texto completo, agrupadas en Positivas (4–5), Mixtas (3 o sin nota), Negativas (1–2) y Posibles falsas (marcadas por el modelo, con motivo; salen de su grupo de estrellas). Numeración única en orden de impresión; los resúmenes citan esos números, ordenados, y acortan a "y N más" pasadas 6. Ya no hay apéndice "Reseñas citadas" ni sección de fotos por círculo: las fotos van con su reseña. El enlace de la reseña no se repite si es la página del producto.
+  - Cada círculo muestra una línea de conteos (por grupo e importadas), también si su resumen falló.
+  - Resumidor: una idea por afirmación (más de `MAX_CLAIM_CHARS` = 240 caracteres → un reintento, luego se acepta); los alias (r1...) no pueden ir en los textos (reintento; en el último intento se quitan); nuevas `suspects` (review_id + motivo) validadas como las citas; pistas calculadas por código en el prompt (≥3 reseñas el mismo día, textos de menos de 10 caracteres, importadas). Una queja recurrente igual a un "En contra" no se repite.
+  - Judge.me: `Review.origin` sale de la marca de transparencia (`another_provider` = importada de otra plataforma, `store_visitor`, `store_invitation`). En Eonfit, 52 de 55 reseñas son importadas.
+  - La reseña con texto "FALSE" es real: Judge.me guarda literalmente `<p>FALSE</p>` (importación rota de otra plataforma).
+  - pydantic-ai ya no imprime su banner (la CLI fija `PYDANTIC_AI_NO_BANNER=1`).
+- Límites del 14B vistos en la corrida real (no se arreglan con código):
+  - Copia la misma lista de citas en afirmaciones distintas.
+  - Traduce mal a veces ("Super délais de livraison" = entrega excelente, lo leyó como entrega larga).
+  - Marca reseñas por ser importadas o por estar en francés pese a la instrucción.
+  - Probar el modo Claude cuando exista.
 - Fuentes registradas: Judge.me (tiendas Shopify), Reddit (hoy devuelve 403 sin OAuth, sale como "no disponible"), amazon.ca y amazon.com.
 - Círculo EE. UU.: el orquestador pregunta primero a las fuentes de tienda (amazon.com); si ninguna devuelve reseñas, anota sus errores como no disponibles y salta el círculo entero (sin Reddit ni resumen). Si hay reseñas, suma las fuentes no-tienda y resume.
 - No hay commits (regla de Jimmy): el trabajo aceptado queda en el índice de git.
@@ -36,7 +42,7 @@ Archivo de estado para Jimmy. Diseño en `docs/design.md`.
 - Resumen fallido ≠ sin evidencia: `CircleSummary.summary_failed` conserva `evidence_count`; el reporte dice "Se encontraron N reseñas, pero no se pudo generar el resumen"; los círculos fallidos no entran al prompt del veredicto y, si fallan todos los que tenían reseñas, el veredicto es "No se pudo generar el veredicto." La CLI escribe el reporte igual pero sale con código 2 y una pista sobre Ollama.
 - Preflight del modelo: antes de consultar fuentes, `run` pide `GET {ollama_base_url}/models` y sale con código 1 si Ollama no responde o falta el modelo. Se salta cuando el modelo se inyecta (tests).
 - `ReviewFinder.run` devuelve las reseñas por círculo (`dict[Circle, dict[str, Review]]`): cada círculo usa su propia copia (fotos de Quebec ya no se pierden).
-- Citas: un número por reseña citada (no por URL), consistente en todo el reporte, con el apéndice "Reseñas citadas" (fuente, fecha, puntuación, extracto de 150 caracteres, enlace). Solo URLs http(s) se vuelven enlaces.
+- Citas: números de la lista completa "Todas las reseñas" (agrupada por estrellas y posibles falsas), consistentes en todo el reporte. Solo URLs http(s) se vuelven enlaces.
 - El modelo cita alias cortos (`r1`..`rN`, por círculo) en vez de los uuid; el código los traduce. En el último intento se descartan las afirmaciones con alias desconocidos en vez de fallar el círculo.
 - Caché: TTL de 7 días por mtime (configurable en `FileCache(root, ttl=...)`); no se guardan resultados sin reseñas. Judge.me lanza `SourceError` si hay bloques de reseñas pero no se pudo parsear ninguno. La clave por SKU incluye el host de la tienda (`sku-<host>-<sku>`).
 - Judge.me acepta cualquier locale canadiense como primer segmento (`/en-ca/`, `/fr-ca/`); un 404 del widget dice que la tienda quizá no usa Judge.me.

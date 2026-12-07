@@ -223,4 +223,5 @@ class JudgeMeSource(ReviewSource):
             verified=None if verified is None else verified == "true",
             photo_urls=photos,
             url=url,
+            origin=_first(r"data-badge-type=['\"]?review_collected_(?:from|via)_(\w+)", chunk),
         )

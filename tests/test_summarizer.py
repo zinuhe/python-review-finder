@@ -15,8 +15,15 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from app.config import Settings
 from app.errors import ModelUnavailable
-from app.models import Circle, CircleSummary, Claim, Product, Review
-from app.summarizer import MAX_TITLE_CHARS, Summarizer, format_review, make_batches
+from app.models import Circle, CircleSummary, Claim, Product, Review, Suspect
+from app.summarizer import (
+    MAX_CLAIM_CHARS,
+    MAX_TITLE_CHARS,
+    Summarizer,
+    format_review,
+    make_batches,
+    review_hints,
+)
 
 PRODUCT = Product(
     url="https://example.com/p",
@@ -406,3 +413,222 @@ async def test_preflight_skipped_when_model_is_injected() -> None:
         raise AssertionError("model must not be called")
 
     await Summarizer(Settings(), FunctionModel(model), client=_ollama(handler)).preflight()
+
+
+# --- One idea per claim, no aliases in texts, suspects -----------------------------------------
+
+
+def _empty(**kw: object) -> dict[str, object]:
+    data: dict[str, object] = {
+        "pros": [],
+        "cons": [],
+        "recurring_complaints": [],
+        "fake_signals": [],
+        "suspects": [],
+    }
+    data.update(kw)
+    return data
+
+
+async def test_alias_inside_a_text_triggers_a_retry() -> None:
+    calls = 0
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return answer(info, **_empty(fake_signals=["r1"]))
+        assert "r1" in str(messages[-1]) and "ids" in str(messages[-1])
+        return answer(info, **_empty(fake_signals=["Texto muy genérico"]))
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert calls == 2
+    assert summary.fake_signals == ["Texto muy genérico"]
+
+
+async def test_aliases_are_removed_from_texts_on_the_final_attempt() -> None:
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return answer(
+            info,
+            **_empty(
+                pros=[
+                    {"text": "Muy sólida (r1, r2)", "review_ids": ["r1"]},
+                    {"text": "r2", "review_ids": ["r2"]},
+                ],
+                fake_signals=["r1", "Varias iguales: r1 y r2"],
+            ),
+        )
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1), make_review(2)]
+    )
+    assert summary.pros == [Claim(text="Muy sólida", review_ids=["reddit:1"])]
+    assert summary.fake_signals == ["Varias iguales"]
+
+
+async def test_a_claim_with_several_ideas_triggers_a_retry() -> None:
+    calls = 0
+    long_text = "Sólida, barata, fácil de armar y con buen servicio. " * 6
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return answer(info, **_empty(pros=[{"text": long_text, "review_ids": ["r1"]}]))
+        assert "una sola idea" in str(messages[-1])
+        return answer(info, **_empty(pros=[{"text": "Sólida", "review_ids": ["r1"]}]))
+
+    assert len(long_text) > MAX_CLAIM_CHARS
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert calls == 2
+    assert summary.pros == [Claim(text="Sólida", review_ids=["reddit:1"])]
+
+
+async def test_a_long_claim_is_kept_on_the_final_attempt() -> None:
+    long_text = "x" * (MAX_CLAIM_CHARS + 1)
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return answer(info, **_empty(pros=[{"text": long_text, "review_ids": ["r1"]}]))
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert summary.pros == [Claim(text=long_text, review_ids=["reddit:1"])]
+
+
+async def test_suspects_map_back_to_real_ids() -> None:
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return answer(info, **_empty(suspects=[{"review_id": "r2", "reason": "Genérica"}]))
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(7), make_review(8)]
+    )
+    assert summary.suspects == [Suspect(review_id="reddit:8", reason="Genérica")]
+
+
+async def test_unknown_suspect_retries_then_is_dropped() -> None:
+    calls = 0
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return answer(
+            info,
+            **_empty(
+                suspects=[
+                    {"review_id": "r1", "reason": "Genérica"},
+                    {"review_id": "r9", "reason": "Inventada"},
+                ]
+            ),
+        )
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert calls == 3
+    assert summary.suspects == [Suspect(review_id="reddit:1", reason="Genérica")]
+
+
+async def test_merge_prompt_carries_suspects() -> None:
+    prompts: list[str] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        text = prompt_text(messages)
+        prompts.append(text)
+        alias = "r1" if "Resúmenes parciales" in text else first_alias(text)
+        return answer(info, **_empty(suspects=[{"review_id": alias, "reason": "Genérica"}]))
+
+    reviews = [make_review(n, "y" * 5000) for n in range(40)]
+    await Summarizer(Settings(), FunctionModel(model)).summarize(PRODUCT, Circle.QUEBEC, reviews)
+    assert f"SOSPECHOSA [{first_alias(prompts[0])}]: Genérica" in prompts[-1]
+
+
+def _hinted(n: int, **update: object) -> Review:
+    return make_review(n).model_copy(update=update)
+
+
+def test_review_hints_flag_shared_dates_short_texts_and_imports() -> None:
+    items = [
+        ("r1", _hinted(1, date=date(2025, 3, 12), origin="another_provider")),
+        ("r2", _hinted(2, date=date(2025, 3, 12), origin="another_provider")),
+        ("r3", _hinted(3, date=date(2025, 3, 12), body="FALSE")),
+        ("r4", _hinted(4, date=date(2025, 1, 1))),
+    ]
+    hints = review_hints(items)
+    assert "3 reseñas con la misma fecha 2025-03-12: r1, r2, r3" in hints
+    assert "Texto muy corto: r3" in hints
+    assert "2 de 4 reseñas importadas de otra plataforma: r1, r2" in hints
+
+
+def test_review_hints_empty_when_nothing_stands_out() -> None:
+    assert review_hints([("r1", make_review(1)), ("r2", _hinted(2, date=date(2025, 1, 2)))]) == []
+
+
+async def test_prompt_includes_the_hints() -> None:
+    prompts: list[str] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.append(prompt_text(messages))
+        return answer(info, **_empty())
+
+    reviews = [_hinted(n, date=date(2025, 3, 12)) for n in range(3)]
+    await Summarizer(Settings(), FunctionModel(model)).summarize(PRODUCT, Circle.QUEBEC, reviews)
+    assert "Pistas" in prompts[0]
+    assert "3 reseñas con la misma fecha 2025-03-12: r1, r2, r3" in prompts[0]
+
+
+async def test_a_long_claim_gets_only_one_retry() -> None:
+    calls = 0
+    long_text = "x" * (MAX_CLAIM_CHARS + 1)
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return answer(info, **_empty(pros=[{"text": long_text, "review_ids": ["r1"]}]))
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert calls == 2
+    assert summary.pros == [Claim(text=long_text, review_ids=["reddit:1"])]
+
+
+async def test_texts_without_aliases_are_left_alone_on_the_final_attempt() -> None:
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return answer(
+            info,
+            **_empty(
+                pros=[{"text": "Inventada", "review_ids": ["r99"]}],
+                fake_signals=["Patrón repetido:"],
+            ),
+        )
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert summary.fake_signals == ["Patrón repetido:"]
+
+
+async def test_words_that_only_look_like_aliases_are_kept() -> None:
+    calls = 0
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return answer(info, **_empty(pros=[{"text": "Llantas r17 firmes", "review_ids": ["r1"]}]))
+
+    summary = await Summarizer(Settings(), FunctionModel(model)).summarize(
+        PRODUCT, Circle.QUEBEC, [make_review(1)]
+    )
+    assert calls == 1
+    assert summary.pros == [Claim(text="Llantas r17 firmes", review_ids=["reddit:1"])]
+
+
+def test_instructions_say_french_is_not_a_signal() -> None:
+    from app.summarizer import SUMMARIZE_INSTRUCTIONS
+
+    assert "francés" in SUMMARIZE_INSTRUCTIONS

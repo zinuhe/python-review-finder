@@ -315,3 +315,20 @@ async def test_product_json_falls_back_to_http_when_browser_unavailable() -> Non
     source, seen = _source_with_pages(pages)
     await source.fetch(_product(), Circle.CANADA)
     assert str(seen[0].url) == URL + ".json"
+
+
+async def test_origin_comes_from_the_transparency_badge() -> None:
+    source, _ = _source([_fixture("judgeme_page1.json"), _fixture("judgeme_page2.json")])
+    reviews = await source.fetch(_product(), Circle.CANADA)
+    assert sorted(r.origin or "" for r in reviews) == [
+        "another_provider",
+        "another_provider",
+        "store_invitation",
+        "store_visitor",
+    ]
+
+
+async def test_review_without_badge_has_no_origin() -> None:
+    source, _ = _source([_page(_review_html("x1", "Nice rack"))])
+    reviews = await source.fetch(_product(), Circle.CANADA)
+    assert reviews[0].origin is None

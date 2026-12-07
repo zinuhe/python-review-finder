@@ -24,6 +24,9 @@ from app.summarizer import Summarizer, ollama_hint
 
 HTTP_TIMEOUT = 20.0
 
+# pydantic-ai prints an observability banner on the first model call; it is noise here.
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+
 # Typer builds the CLI from type hints: each parameter becomes an argument or an option.
 app = typer.Typer(
     help="Collect product reviews in widening circles and summarize them in Spanish.",

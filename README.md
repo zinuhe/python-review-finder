@@ -23,7 +23,9 @@ Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL.
 Rules that keep the report trustworthy:
 
 - **The model only summarizes.** The order of circles and sources is plain code, not an agent. The model (PydanticAI + Ollama, `qwen3:14b-16k`) summarizes each circle and writes a verdict, with typed output.
-- **Every claim cites reviews, validated in code.** The model sees short aliases (`r1`, `r2`, ...) instead of long review ids; a claim must cite aliases that exist in the circle it summarizes, otherwise the model is asked again, and on the last attempt the claims with unknown aliases are dropped. Each cited review gets a number that points to the "Reseñas citadas" appendix at the end of the report. Quotes keep their original language with the Spanish translation next to them.
+- **Every review is in the report.** "Todas las reseñas" lists them all, full text, grouped by stars (positive 4–5, mixed 3 or unrated, negative 1–2) plus "Posibles falsas": reviews the model flags, each with its reason. Each review says how the source got it (Judge.me tells whether it was imported from another platform). Code-computed hints (same-day bursts, very short texts, imports) go to the model as hints, not proof.
+- **One idea per claim.** Long claims and review ids written inside texts are sent back to the model once; on the last attempt ids are removed rather than failing.
+- **Every claim cites reviews, validated in code.** The model sees short aliases (`r1`, `r2`, ...) instead of long review ids; a claim must cite aliases that exist in the circle it summarizes, otherwise the model is asked again, and on the last attempt the claims with unknown aliases are dropped. Each cited review is a number in the full list at the end of the report. Quotes keep their original language with the Spanish translation next to them.
 - **A failing source never aborts the run.** It is listed as "unavailable" in the report; the same goes for a failed summary.
 - **Cache.** Fetched reviews are cached in `~/.review-finder/cache` for 7 days; empty results and errors are never cached; `--no-cache` skips it.
 

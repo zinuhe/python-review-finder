@@ -66,7 +66,9 @@ async def test_quebec_photos_reach_the_report(tmp_path: Path) -> None:
     out = MarkdownReport().render(report, reviews)
 
     quebec = out.split("## Quebec")[1].split("## Canadá")[0]
-    assert "### Fotos de usuarios" in quebec
-    assert "review-images.judgeme.com" in quebec
     assert "Sólido" in quebec
+    # Photos sit with their review in the full list, which says it came from Quebec.
+    listing = out.split("## Todas las reseñas")[1]
+    entry = next(block for block in listing.split("\n**") if "review-images.judgeme.com" in block)
+    assert "Quebec" in entry.splitlines()[0]
     assert report.verdict == "Buen rack."
