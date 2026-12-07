@@ -1,0 +1,128 @@
+[
+  {
+    "kind": "Listing",
+    "data": {
+      "children": [
+        {
+          "kind": "t3",
+          "data": {
+            "id": "1abc23",
+            "name": "t3_1abc23",
+            "title": "Eonfit E2 power rack review",
+            "subreddit": "Quebec",
+            "score": 42,
+            "num_comments": 5,
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/",
+            "created_utc": 1760000000.0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "kind": "Listing",
+    "data": {
+      "children": [
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k1",
+            "author": "gymrat",
+            "body": "I bought the Eonfit E2 last spring. Solid steel, shipping to Montreal was fast.",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k1/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": {
+              "kind": "Listing",
+              "data": {
+                "children": [
+                  {
+                    "kind": "t1",
+                    "data": {
+                      "id": "k2",
+                      "author": "plateguy",
+                      "body": "Same here, the Eonfit E2 held up after a year.",
+                      "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k2/",
+                      "created_utc": 1760200000.0,
+                      "score": 3,
+                      "replies": ""
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k3",
+            "author": "someone",
+            "body": "Totally unrelated: what protein powder do you use?",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k3/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": ""
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k4",
+            "author": "[deleted]",
+            "body": "[deleted]",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k4/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": ""
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k5",
+            "author": "ghost",
+            "body": "[removed]",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k5/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": ""
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k6",
+            "author": "AutoModerator",
+            "body": "Your post was removed because of the E2 rule.",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k6/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": ""
+          }
+        },
+        {
+          "kind": "t1",
+          "data": {
+            "id": "k7",
+            "author": "[deleted]",
+            "body": "Nice rack",
+            "permalink": "/r/Quebec/comments/1abc23/eonfit_e2_power_rack_review/k7/",
+            "created_utc": 1760100000.0,
+            "score": 3,
+            "replies": ""
+          }
+        },
+        {
+          "kind": "more",
+          "data": {
+            "count": 3,
+            "children": [
+              "k8"
+            ]
+          }
+        }
+      ]
+    }
+  }
+]

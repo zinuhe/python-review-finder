@@ -1,0 +1,8 @@
+# qwen3:14b with a bigger context window.
+# Ollama's default (4096 tokens) is too small for real notes: when it fills up, the oldest tokens
+# (including the instructions) are silently dropped. This only adds a setting on top of qwen3:14b;
+# it does not copy the model weights.
+#
+#   ollama create qwen3:14b-16k -f Modelfile
+FROM qwen3:14b
+PARAMETER num_ctx 16384

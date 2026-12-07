@@ -1,0 +1,196 @@
+import asyncio
+import logging
+import os
+from pathlib import Path
+from typing import Annotated, Protocol
+
+import httpx
+import typer
+
+from app.cache import FileCache, product_key
+from app.config import Settings, get_settings
+from app.errors import ReviewFinderError
+from app.models import Circle, Product, Report, Review
+from app.orchestrator import ReviewFinder, is_model_failure
+from app.product import ProductIdentifier
+from app.report import MarkdownReport
+from app.sources.base import ReviewSource
+from app.sources.judgeme import JudgeMeSource
+from app.sources.reddit import RedditSource
+from app.sources.registry import SourceRegistry
+from app.summarizer import Summarizer, ollama_hint
+
+HTTP_TIMEOUT = 20.0
+
+# Typer builds the CLI from type hints: each parameter becomes an argument or an option.
+app = typer.Typer(
+    help="Collect product reviews in widening circles and summarize them in Spanish.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+
+class Finder(Protocol):
+    async def preflight(self) -> None: ...
+
+    async def run(
+        self, url: str, use_cache: bool = True
+    ) -> tuple[Report, dict[Circle, dict[str, Review]]]: ...
+
+
+class Identifier(Protocol):
+    async def identify(self, url: str) -> Product: ...
+
+
+def build_sources(settings: Settings, client: httpx.AsyncClient) -> list[ReviewSource]:
+    """The registered sources. Reddit's USA circle has no subreddits: it searches all of Reddit."""
+    reddit = RedditSource(
+        client,
+        {
+            Circle.QUEBEC: settings.quebec_subreddits,
+            Circle.CANADA: settings.canada_subreddits,
+            Circle.USA: [],
+        },
+    )
+    return [JudgeMeSource(client), reddit]
+
+
+def build_identifier(client: httpx.AsyncClient) -> Identifier:
+    return ProductIdentifier(client)
+
+
+def build_finder(settings: Settings, client: httpx.AsyncClient) -> Finder:
+    """Composition root: the only place where the real components are wired together."""
+    return ReviewFinder(
+        ProductIdentifier(client),
+        SourceRegistry(build_sources(settings, client)),
+        FileCache(settings.cache_dir),
+        Summarizer(settings, client=client),
+    )
+
+
+def new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=True)
+
+
+def fail(message: str) -> typer.Exit:
+    typer.secho(message, fg=typer.colors.RED, err=True)
+    return typer.Exit(code=1)
+
+
+def check_output_path(path: Path) -> None:
+    """Fail early (before the slow run) if the report cannot be written there."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise fail(f"Cannot use --out {path}: {error}") from error
+    if path.is_dir() or not os.access(path.parent, os.W_OK):
+        raise fail(f"Cannot write the report to {path}: not a writable file path.")
+
+
+@app.callback()
+def main(
+    verbose: Annotated[bool, typer.Option("--verbose", help="Log progress (INFO).")] = False,
+) -> None:
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING)
+
+
+async def _run(
+    settings: Settings, url: str, use_cache: bool
+) -> tuple[Report, dict[Circle, dict[str, Review]]]:
+    async with new_client() as client:
+        finder = build_finder(settings, client)
+        await finder.preflight()  # fail fast, before any source is queried
+        return await finder.run(url, use_cache=use_cache)
+
+
+def every_summary_failed(report: Report) -> bool:
+    """True when at least one circle had reviews and none of those could be summarized."""
+    with_reviews = [s for s in report.summaries if s.evidence_count > 0]
+    return bool(with_reviews) and all(s.summary_failed for s in with_reviews)
+
+
+async def _identify(url: str) -> Product:
+    async with new_client() as client:
+        return await build_identifier(client).identify(url)
+
+
+@app.command("run")
+def run_command(
+    url: Annotated[str, typer.Argument(help="Product page URL.")],
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Report file. Default: ./report-<product key>.md"),
+    ] = None,
+    no_cache: Annotated[bool, typer.Option("--no-cache", help="Ignore cached reviews.")] = False,
+) -> None:
+    """Collect the reviews, summarize them and write the Markdown report."""
+    if out is not None:
+        check_output_path(out)
+    settings = get_settings()
+    try:
+        report, reviews = asyncio.run(_run(settings, url, use_cache=not no_cache))
+    except ReviewFinderError as error:
+        raise fail(str(error)) from error
+    path = out or Path(f"report-{product_key(report.product)}.md")
+    try:
+        path.write_text(MarkdownReport().render(report, reviews), encoding="utf-8")
+    except OSError as error:
+        raise fail(f"Could not write the report to {path}: {error}") from error
+    typer.echo(f"Report written to {path}")
+    sources = [u for u in report.unavailable if not is_model_failure(u)]
+    model_steps = [u for u in report.unavailable if is_model_failure(u)]
+    if sources:
+        typer.echo(f"{len(sources)} source(s) unavailable: " + "; ".join(sources))
+    else:
+        typer.echo("All sources available.")
+    if model_steps:
+        typer.echo(f"{len(model_steps)} model step(s) failed: " + "; ".join(model_steps))
+    if every_summary_failed(report):
+        typer.secho(
+            f"No circle could be summarized. {ollama_hint(settings.model_name)}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
+@app.command("identify")
+def identify_command(url: Annotated[str, typer.Argument(help="Product page URL.")]) -> None:
+    """Identify the product only (no reviews, no model)."""
+    try:
+        product = asyncio.run(_identify(url))
+    except ReviewFinderError as error:
+        raise fail(str(error)) from error
+    typer.echo(f"Title: {product.title}")
+    typer.echo(f"Brand: {product.brand or '-'}")
+    typer.echo(f"Identified by: {product.identified_by}")
+    for key, value in product.identifiers.items():
+        typer.echo(f"  {key}: {value}")
+
+
+def _circles(source: ReviewSource) -> list[str]:
+    """Circles the source can serve in general: probed with a Canadian and a non-Canadian URL."""
+    probes = [
+        Product(url=url, title="probe", brand=None, identifiers={}, identified_by="title")
+        for url in ("https://shop.example.ca/products/x", "https://shop.example.com/products/x")
+    ]
+    return [
+        circle.value for circle in Circle if any(source.supports(probe, circle) for probe in probes)
+    ]
+
+
+@app.command("sources")
+def sources_command() -> None:
+    """List the registered sources."""
+    client = new_client()
+    try:
+        for source in build_sources(get_settings(), client):
+            kind = "store" if source.is_store else "community"
+            typer.echo(f"{source.name}  ({kind})  circles: {', '.join(_circles(source))}")
+    finally:
+        asyncio.run(client.aclose())
+
+
+if __name__ == "__main__":
+    app()

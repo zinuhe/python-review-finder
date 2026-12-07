@@ -1,0 +1,6 @@
+pydantic
+pydantic-settings
+pydantic-ai-slim[openai]
+httpx
+typer
+playwright
