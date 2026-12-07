@@ -12,6 +12,7 @@ from app.errors import BrowserError, CaptchaDetected, ProductNotFound, ReviewFin
 from app.http import USER_AGENT, describe_http_error, describe_status
 from app.models import Product, ProductOption, Variant
 from app.sources.amazon import asin_from_url, parse_product_page, product_from_url, raise_if_blocked
+from app.sources.widgets import detect_widgets
 
 logger = logging.getLogger(__name__)
 
@@ -265,17 +266,23 @@ class ProductIdentifier:
             return await self._identify_amazon(url)
         page = await self._get_text(url)
         product = _from_json_ld(url, page)
+        shopify_id: str | None = None
         if any(marker in page for marker in _SHOPIFY_MARKERS):
             # Read even when JSON-LD identified the product: the .json has the photos,
             # options, variants and description. If it cannot be read, JSON-LD's are kept.
             payload = await self._shopify_json(url)
+            shop_product = payload.get("product") if isinstance(payload, dict) else None
+            if isinstance(shop_product, dict):
+                raw_id = shop_product.get("id")
+                shopify_id = str(raw_id) if isinstance(raw_id, int) else None
             if product is None:
                 product = _from_shopify_json(url, payload)
-            elif isinstance(payload, dict) and isinstance(payload.get("product"), dict):
-                product = product.model_copy(update=_shopify_details(payload["product"]))
+            elif isinstance(shop_product, dict):
+                product = product.model_copy(update=_shopify_details(shop_product))
         if product is None:
             raise ProductNotFound(f"no product data found at {_shown(url)}")
-        return product
+        # Which review widgets the page carries, read once here for their sources.
+        return product.model_copy(update={"widgets": detect_widgets(url, page, shopify_id)})
 
     async def _shopify_json(self, url: str) -> object:
         parts = urlsplit(url)

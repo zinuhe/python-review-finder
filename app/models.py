@@ -40,6 +40,9 @@ class Product(Frozen):
     variants: list[Variant] = []
     # Technical details as the store labels them, e.g. {"Product Dimensions": "..."}.
     specs: dict[str, str] = {}
+    # Review widgets on the store page and their public ids,
+    # e.g. {"okendo": {"subscriber": ..., "product": ...}}.
+    widgets: dict[str, dict[str, str]] = {}
 
 
 class Review(Frozen):

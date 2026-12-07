@@ -1,0 +1,103 @@
+{
+ "reviews": [
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "3ab067e2-e7a5-4011-8220-0065a8cfabd8",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8326298468538",
+   "productId": "shopify-8326298468538",
+   "attributesWithRating": [
+    {
+     "maxLabel": "Good",
+     "minLabel": "Bad",
+     "title": "Quality",
+     "type": "range",
+     "value": 5
+    },
+    {
+     "maxLabel": "Large",
+     "midLabel": "True to Size",
+     "minLabel": "Small",
+     "title": "Fit",
+     "type": "centered-range",
+     "value": 0
+    }
+   ],
+   "body": "These socks are fun and cozy!  Perfect comfortable fit and great color combo!",
+   "dateCreated": "2026-11-17T18:10:47.560Z",
+   "dateUpdated": "2026-11-17T18:10:47.560Z",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "en",
+   "productHandle": "cortes-socks-2pack-white-juniper-agave-stripes",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/Multi-Quarter-Height-Socks-TAU4294-6257_6_x280.jpg?v=1770338618",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2pack-white-juniper-agave-stripes",
+   "productVariantName": "WHITE JUNIPER AGAVE STRIPES / LXL",
+   "rating": 5,
+   "reviewer": {
+    "displayName": "A. B.",
+    "isVerified": true
+   },
+   "isIncentivized": true,
+   "status": "approved",
+   "syndicatedFromSubscriberId": "4e2a00e2-8aba-44d1-85f3-7b28e4d210ab",
+   "title": "Cute socks!",
+   "unhelpfulCount": 0,
+   "variantId": "45564675588282"
+  },
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "e942d88b-d8c3-4a24-ad42-f6f86a25f72b",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8326298468538",
+   "productId": "shopify-8326298468538",
+   "body": "Love",
+   "dateCreated": "2026-12-01T19:46:55.000Z",
+   "dateUpdated": "2026-12-01T19:46:55.000Z",
+   "externalProvider": "shopify-shop",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "en",
+   "productHandle": "cortes-socks-2pack-white-juniper-agave-stripes",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/Multi-Quarter-Height-Socks-TAU4294-6257_6_x280.jpg?v=1770338618",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2pack-white-juniper-agave-stripes",
+   "productVariantName": "WHITE JUNIPER AGAVE STRIPES / SM",
+   "rating": 5,
+   "reviewer": {
+    "displayName": "A. B."
+   },
+   "isIncentivized": false,
+   "status": "approved",
+   "title": "5 Stars",
+   "unhelpfulCount": 0,
+   "variantId": "45564675555514"
+  },
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "0efb2515-aa84-4ed8-abff-ad80f3510663",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8462680948922",
+   "productId": "shopify-8462680948922",
+   "body": "These socks provide the perfect amount of support for my 70 year old feet, and I love the height of the cuff. I’m buying them for gifts now. They are great socks for any age!",
+   "dateCreated": "2026-11-28T14:52:39.161Z",
+   "dateUpdated": "2026-11-28T14:52:39.161Z",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "en",
+   "productHandle": "cortes-socks-2-pack-white-white",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/White-Quarter-Height-Socks-TAU4294-1558_1_x280.jpg?v=1784936035",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2-pack-white-white",
+   "productVariantName": "WHITE WHITE / SM",
+   "rating": 5,
+   "reviewer": {
+    "displayName": "A. B.",
+    "isVerified": true
+   },
+   "isIncentivized": true,
+   "status": "approved",
+   "title": "My Favorite Socks",
+   "unhelpfulCount": 0,
+   "variantId": "46195153830074"
+  }
+ ]
+}

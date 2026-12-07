@@ -21,6 +21,8 @@ ORIGINS = {
     "another_provider": "importada de otra plataforma",
     "store_visitor": "dejada por un visitante de la tienda",
     "store_invitation": "pedida por la tienda tras la compra",
+    "incentivized": "incentivada (recibió algo a cambio)",
+    "syndicated": "copiada de otra tienda de la marca",
 }
 IMPORTED_ORIGIN = "another_provider"
 POSITIVE, MIXED, NEGATIVE, SUSPECT = "positive", "mixed", "negative", "suspect"

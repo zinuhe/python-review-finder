@@ -19,8 +19,11 @@ from app.report import MarkdownReport
 from app.sources.amazon import AmazonSource, Market
 from app.sources.base import ReviewSource
 from app.sources.judgeme import JudgeMeSource
+from app.sources.okendo import OkendoSource
 from app.sources.reddit import RedditSource
 from app.sources.registry import SourceRegistry
+from app.sources.stamped import StampedSource
+from app.sources.yotpo import YotpoSource
 from app.summarizer import Summarizer, ollama_hint
 
 HTTP_TIMEOUT = 20.0
@@ -79,6 +82,9 @@ def build_sources(
     browser = session or build_session(settings)
     return [
         JudgeMeSource(client, pages=browser),
+        OkendoSource(client),
+        YotpoSource(client),
+        StampedSource(client),
         reddit,
         AmazonSource(browser, Market.CA),
         AmazonSource(browser, Market.COM),

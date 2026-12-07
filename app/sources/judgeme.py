@@ -43,6 +43,7 @@ from app.http import USER_AGENT, describe_http_error, describe_status
 from app.models import Circle, Product, Review
 from app.sources.base import ReviewSource
 from app.sources.language import guess_language, is_quebec
+from app.sources.widgets import is_canadian_store
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +51,6 @@ _MAX_PER_PAGE = 30
 _WIDGET_URL = "https://cdn.judge.me/reviews/reviews_for_widget"
 _REVIEW_SPLIT = re.compile(r"(?=<div class='jdgm-rev )")
 _TAG = re.compile(r"<[^>]+>")
-# A Canadian Shopify locale as the first path segment: /en-ca/, /fr-ca/, ...
-_CA_LOCALE = re.compile(r"^/[a-z]{2}-ca/", re.IGNORECASE)
 
 
 def _first(pattern: str, text: str) -> str | None:
@@ -102,13 +101,13 @@ class JudgeMeSource(ReviewSource):
         self._max_pages = max_pages
 
     def supports(self, product: Product, circle: Circle) -> bool:
-        if circle is Circle.USA:
-            return False
-        parts = urlsplit(product.url)
-        host = (parts.hostname or "").lower()
-        if host == "amazon.ca" or host.endswith(".amazon.ca"):
-            return False  # not a Shopify store: Judge.me has no widget there
-        return host.endswith(".ca") or bool(_CA_LOCALE.search(parts.path + "/"))
+        # Only when the product page carries Judge.me's widget (see app.sources.widgets):
+        # a store using another one answered 404 and was listed as unavailable.
+        return (
+            circle is not Circle.USA
+            and "judgeme" in product.widgets
+            and is_canadian_store(product.url)
+        )
 
     async def fetch(self, product: Product, circle: Circle) -> list[Review]:
         host = urlsplit(product.url).hostname or ""

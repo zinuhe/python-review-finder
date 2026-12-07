@@ -14,8 +14,15 @@ URL = "https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack
 PRODUCT_JSON = {"product": {"id": 9211439743231}}
 
 
-def _product(url: str = URL) -> Product:
-    return Product(url=url, title="Rack", brand=None, identifiers={}, identified_by="title")
+def _product(url: str = URL, widgets: dict[str, dict[str, str]] | None = None) -> Product:
+    return Product(
+        url=url,
+        title="Rack",
+        brand=None,
+        identifiers={},
+        identified_by="title",
+        widgets={"judgeme": {}} if widgets is None else widgets,
+    )
 
 
 def _fixture(name: str) -> dict[str, object]:
@@ -177,6 +184,12 @@ async def test_invalid_json_raises_source_error() -> None:
     source = JudgeMeSource(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     with pytest.raises(SourceError):
         await source.fetch(_product(), Circle.CANADA)
+
+
+def test_not_supported_when_the_page_has_no_judgeme_widget() -> None:
+    # A store using another widget (Okendo, Yotpo...) answered 404 and showed up as unavailable.
+    source, _ = _source()
+    assert not source.supports(_product(widgets={"okendo": {}}), Circle.CANADA)
 
 
 @pytest.mark.parametrize(

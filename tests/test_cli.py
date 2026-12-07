@@ -218,8 +218,16 @@ async def test_build_sources_reddit_usa_searches_all_of_reddit() -> None:
     settings = Settings()
     async with httpx.AsyncClient() as client:
         sources = cli.build_sources(settings, client)
-    assert [s.name for s in sources] == ["judge.me", "reddit", "amazon.ca", "amazon.com"]
-    reddit = sources[1]
+    assert [s.name for s in sources] == [
+        "judge.me",
+        "okendo",
+        "yotpo",
+        "stamped",
+        "reddit",
+        "amazon.ca",
+        "amazon.com",
+    ]
+    reddit = sources[4]
     assert isinstance(reddit, RedditSource)
     mapping = reddit._subreddits  # noqa: SLF001
     assert mapping[Circle.USA] == []

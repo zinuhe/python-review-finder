@@ -1,0 +1,133 @@
+{
+ "reviews": [
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "308edd8a-fb01-4edc-ba08-211016de41da",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8326298468538",
+   "productId": "shopify-8326298468538",
+   "body": "Très bonne expérience, on pourrais penser que ce sont d3s chaussettes. 👍",
+   "dateCreated": "2026-09-01T23:27:34.000Z",
+   "dateUpdated": "2026-09-01T23:27:34.000Z",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "fr",
+   "productHandle": "cortes-socks-2pack-white-juniper-agave-stripes",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/Multi-Quarter-Height-Socks-TAU4294-6257_6_x280.jpg?v=1770338618",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2pack-white-juniper-agave-stripes",
+   "rating": 5,
+   "reviewer": {
+    "location": {
+     "country": {
+      "name": "Canada",
+      "code": "CA"
+     }
+    },
+    "displayName": "A. B.",
+    "isVerified": true
+   },
+   "isIncentivized": false,
+   "status": "approved",
+   "syndicatedFromSubscriberId": "4e2a00e2-8aba-44d1-85f3-7b28e4d210ab",
+   "title": "Bas très Comfo 👍",
+   "unhelpfulCount": 0
+  },
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "1372b5da-9c17-4e62-ac90-16c14e1ce70d",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8326298468538",
+   "productId": "shopify-8326298468538",
+   "attributesWithRating": [
+    {
+     "minLabel": "Bad",
+     "title": "Quality",
+     "type": "range",
+     "value": 5,
+     "maxLabel": "Good"
+    },
+    {
+     "minLabel": "Small",
+     "midLabel": "True to Size",
+     "title": "Fit",
+     "type": "centered-range",
+     "value": 0,
+     "maxLabel": "Large"
+    }
+   ],
+   "body": "I really like them. ",
+   "dateCreated": "2026-12-07T18:44:49.395Z",
+   "dateUpdated": "2026-12-07T18:44:49.395Z",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "en",
+   "productHandle": "cortes-socks-2pack-white-juniper-agave-stripes",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/Multi-Quarter-Height-Socks-TAU4294-6257_6_x280.jpg?v=1770338618",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2pack-white-juniper-agave-stripes",
+   "productVariantName": "WHITE JUNIPER AGAVE STRIPES / LXL",
+   "rating": 5,
+   "reviewer": {
+    "displayName": "A. B.",
+    "isVerified": true
+   },
+   "isIncentivized": true,
+   "status": "approved",
+   "title": "great socks",
+   "unhelpfulCount": 0,
+   "variantId": "45564675588282"
+  },
+  {
+   "subscriberId": "b3974889-3333-4a2e-86bb-b6565d52bb7c",
+   "reviewId": "d7ecd99d-e59d-41b3-9d14-1b3c5b110f56",
+   "subscriberId_productId": "b3974889-3333-4a2e-86bb-b6565d52bb7c:shopify-8462681014458",
+   "productId": "shopify-8462681014458",
+   "attributesWithRating": [
+    {
+     "minLabel": "Bad",
+     "title": "Quality",
+     "type": "range",
+     "value": 5,
+     "maxLabel": "Good"
+    },
+    {
+     "minLabel": "Small",
+     "midLabel": "True to Size",
+     "title": "Fit",
+     "type": "centered-range",
+     "value": 1,
+     "maxLabel": "Large"
+    }
+   ],
+   "body": "I've tried a bunch of sustainable sock brands, from organic cotton to ones that contain merino wool in their blends. I enjoy these! I find them lightweight and find myself reaching for them as a favorite pair, despite the simplicity of them. Maybe it's the hemp in the blend that offers an earthy and grounding energy. I hope to see more hemp and planet-friendly fabrics in Tentree's lineup. Thank you! ",
+   "dateCreated": "2026-11-30T01:56:20.764Z",
+   "dateUpdated": "2026-11-30T01:56:20.764Z",
+   "helpfulCount": 0,
+   "isRecommended": true,
+   "languageCode": "en",
+   "productAttributes": [
+    {
+     "title": "Size Purchased",
+     "type": "single-value",
+     "value": "S"
+    }
+   ],
+   "productHandle": "cortes-socks-2-pack-meteorite-black-meteorite-black",
+   "productImageUrl": "https://cdn.shopify.com/s/files/1/2404/6643/files/Black-Quarter-Height-Socks-TAU4294-0379_x280.png?v=1784936040",
+   "productName": "Cortes Socks (2-Pack)",
+   "productUrl": "//www.tentree.ca/products/cortes-socks-2-pack-meteorite-black-meteorite-black",
+   "productVariantName": "METEORITE BLACK METEORITE BLACK / SM",
+   "rating": 5,
+   "reviewer": {
+    "displayName": "A. B.",
+    "isVerified": true
+   },
+   "isIncentivized": true,
+   "status": "approved",
+   "syndicatedFromSubscriberId": "4e2a00e2-8aba-44d1-85f3-7b28e4d210ab",
+   "title": "Nice Socks! ",
+   "unhelpfulCount": 0,
+   "variantId": "46195153961146"
+  }
+ ],
+ "nextUrl": "/stores/SUB/products/shopify-8326298468538/reviews?limit=25&orderBy=date%20desc&lastEvaluated=abc"
+}

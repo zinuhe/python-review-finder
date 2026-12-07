@@ -18,7 +18,14 @@ from app.summarizer import Summarizer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 URL = "https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca"
-PRODUCT = Product(url=URL, title="Rack", brand="Eonfit", identifiers={}, identified_by="title")
+PRODUCT = Product(
+    url=URL,
+    title="Rack",
+    brand="Eonfit",
+    identifiers={},
+    identified_by="title",
+    widgets={"judgeme": {}},
+)
 
 
 class FixedIdentifier:

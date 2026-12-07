@@ -1,0 +1,129 @@
+{
+ "status": {
+  "code": 200
+ },
+ "response": {
+  "found_filtered_reviews": null,
+  "pagination": {
+   "page": 1,
+   "per_page": 2,
+   "total": 3
+  },
+  "bottomline": {
+   "total_review": 28,
+   "average_score": 4.571429,
+   "total_organic_reviews": 0,
+   "organic_average_score": 0.0,
+   "star_distribution": {
+    "1": 1,
+    "2": 1,
+    "3": 1,
+    "4": 3,
+    "5": 22
+   },
+   "custom_fields_bottomline": {
+    "--64675": {
+     "title": "Quality rating / Note de qualité",
+     "type": "Rating",
+     "average_score": 5,
+     "score": 5.0
+    },
+    "--64674": {
+     "title": "Fit rating / Coupe",
+     "type": "Size",
+     "average_score": 2,
+     "score": 2.0
+    }
+   }
+  },
+  "products": [
+   {
+    "id": 1042192704,
+    "domain_key": "8747341709490",
+    "name": "JASPER SHIRT - LONG SLEEVE"
+   }
+  ],
+  "reviews": [
+   {
+    "id": 932011697,
+    "score": 5,
+    "votes_up": 0,
+    "votes_down": 0,
+    "content": "great shirt",
+    "title": "great shirt",
+    "sentiment": 0.9621274,
+    "created_at": "2026-12-06T21:40:34.000Z",
+    "deleted": false,
+    "verified_buyer": true,
+    "source_review_id": null,
+    "custom_fields": {
+     "--64675": {
+      "title": "Quality rating / Note de qualité",
+      "form_id": 37725,
+      "field_type": "Rating",
+      "value": 4
+     },
+     "--64674": {
+      "title": "Fit rating / Coupe",
+      "form_id": 37725,
+      "field_type": "Size",
+      "value": 2
+     }
+    },
+    "product_id": 1042192704,
+    "is_incentivized": false,
+    "incentive_type": null,
+    "images_data": null,
+    "comment": null,
+    "user": {
+     "user_id": 1,
+     "social_image": null,
+     "user_type": "User",
+     "is_social_connected": 0,
+     "display_name": "A. B."
+    },
+    "language": "en"
+   },
+   {
+    "id": 930627595,
+    "score": 5,
+    "votes_up": 0,
+    "votes_down": 0,
+    "content": "This was a great work shirt or casual night out. I buttoned it up, but open with an undershirt would work great too.",
+    "title": "This was a great work",
+    "sentiment": 0.38591644,
+    "created_at": "2026-12-02T00:48:54.000Z",
+    "deleted": false,
+    "verified_buyer": true,
+    "source_review_id": null,
+    "custom_fields": {
+     "--64675": {
+      "title": "Quality rating / Note de qualité",
+      "form_id": 37725,
+      "field_type": "Rating",
+      "value": 5
+     },
+     "--64674": {
+      "title": "Fit rating / Coupe",
+      "form_id": 37725,
+      "field_type": "Size",
+      "value": 2
+     }
+    },
+    "product_id": 1042192704,
+    "is_incentivized": false,
+    "incentive_type": null,
+    "images_data": null,
+    "comment": null,
+    "user": {
+     "user_id": 1,
+     "social_image": null,
+     "user_type": "User",
+     "is_social_connected": 0,
+     "display_name": "A. B."
+    },
+    "language": "en"
+   }
+  ]
+ }
+}

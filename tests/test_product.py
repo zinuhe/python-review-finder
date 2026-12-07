@@ -399,3 +399,20 @@ async def test_unreadable_shopify_json_keeps_json_ld_details() -> None:
     )
     product = await identifier.identify(URL)
     assert product.images == ["https://shop.example/a.jpg"]
+
+
+async def test_review_widgets_on_the_page_are_recorded() -> None:
+    sub = "b3974889-3333-4a2e-86bb-b6565d52bb7c"
+    page = _html(
+        {"@type": "Product", "name": "Socks"},
+        extra=SHOPIFY_MARK + f'<script>{{"subscriberId":"{sub}"}}</script>',
+    )
+    data = {"product": {"id": 8326298468538, "title": "Socks"}}
+    identifier, _ = _identifier({URL: page, URL + ".json": httpx.Response(200, json=data)})
+    product = await identifier.identify(URL)
+    assert product.widgets == {"okendo": {"subscriber": sub, "product": "shopify-8326298468538"}}
+
+
+async def test_no_widgets_without_markers() -> None:
+    identifier, _ = _identifier({URL: _html({"@type": "Product", "name": "Plain"})})
+    assert (await identifier.identify(URL)).widgets == {}

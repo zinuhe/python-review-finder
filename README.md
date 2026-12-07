@@ -15,6 +15,7 @@ Give it a product URL. It identifies the product (JSON-LD, brand, SKUs), then wa
 Sources (`app/sources/`):
 
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
+- `okendo.py`, `yotpo.py`, `stamped.py`: the other review widgets Shopify stores use, read from their public widget endpoints (no browser needed). `widgets.py` finds which widgets a product page carries, and their public ids, when the product is identified; each of these sources, Judge.me included, runs only when its widget is on the page. Reviews of other products the store groups with this one are left out.
 - `reddit.py`: Reddit threads that mention the product.
 - `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
 
