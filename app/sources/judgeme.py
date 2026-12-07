@@ -106,6 +106,8 @@ class JudgeMeSource(ReviewSource):
             return False
         parts = urlsplit(product.url)
         host = (parts.hostname or "").lower()
+        if host == "amazon.ca" or host.endswith(".amazon.ca"):
+            return False  # not a Shopify store: Judge.me has no widget there
         return host.endswith(".ca") or bool(_CA_LOCALE.search(parts.path + "/"))
 
     async def fetch(self, product: Product, circle: Circle) -> list[Review]:

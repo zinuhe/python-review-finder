@@ -13,17 +13,21 @@ permalink.
 
 Rules:
 
-* Review pages (``/product-reviews/<ASIN>?pageNumber=N``) need a signed-in session. A
-  redirect to the sign-in page raises ``LoginRequired`` (run ``review-finder login``).
+* The review page (``/product-reviews/<ASIN>``) needs a signed-in session. A redirect to
+  the sign-in page raises ``LoginRequired`` (run ``review-finder login``).
 * A robot-check page raises ``CaptchaDetected`` and stops the shared browser session for the
   rest of the run. The tool never solves, waits out or gets around a CAPTCHA.
-* Low rate: a pause of ``PAGE_DELAY_SECONDS`` before every page load and at most
-  ``max_pages`` review pages per product and market. Pages read for one circle are reused
-  for the next circle of the same market (Quebec and Canada both read amazon.ca).
-* Pagination stops when a page adds no new review or has no "next page" link.
+* Low rate: a pause of ``PAGE_DELAY_SECONDS`` before every page load and before every
+  "show more" click, and at most ``max_pages`` batches of reviews per product and market.
+  Reviews read for one circle are reused for the next circle of the same market (Quebec and
+  Canada both read amazon.ca).
+* Pagination (checked on amazon.ca, 2026-12-07): ``?pageNumber=N`` is ignored (page 2 repeats
+  page 1). More reviews come from the "Show 10 more reviews" button, which loads them with
+  a token through JS, so the browser clicks it (``load_more``) until it disappears.
 """
 
 import asyncio
+import json
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -34,7 +38,7 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 
 from app.browser import LoadedPage
 from app.errors import BrowserError, CaptchaDetected, LoginRequired, ReviewFinderError, SourceError
-from app.models import Circle, Product, Review
+from app.models import Circle, Product, ProductOption, Review, Variant
 from app.sources.base import ReviewSource
 from app.sources.dom import Node, parse_html
 from app.sources.language import guess_language, is_quebec
@@ -50,10 +54,15 @@ SELECTORS: dict[str, str] = {
     "review_date": '[data-hook="review-date"]',
     "review_verified": '[data-hook="avp-badge"], [data-hook="avp-badge-linkless"]',
     "review_images": 'img[data-hook="review-image-tile"], .review-image-tile-section img',
-    "next_page": "li.a-last a",
+    "show_more": '[data-hook="show-more-button"]',
     "product_title": "#productTitle",
     "product_byline": "#bylineInfo",
     "product_asin": 'input#ASIN, input[name="ASIN"]',
+    "product_image": "img#landingImage",
+    "product_bullets": "#feature-bullets li",
+    "product_detail_bullets": "#detailBullets_feature_div li",
+    "product_spec_rows": "#productDetails_techSpec_section_1 tr, #productOverview_feature_div tr",
+    "product_spec_cells": "th, td",
     "search_result": '[data-component-type="s-search-result"]',
     "search_result_title": "h2",
     "captcha": 'form[action*="validateCaptcha"], input#captchacharacters',
@@ -150,6 +159,91 @@ def product_from_url(url: str) -> Product:
     )
 
 
+_HIRES = re.compile(r'"hiRes"\s*:\s*"(https://[^"]+)"')
+# The twister's (variation picker's) data, a JS object literal in a script.
+_TWISTER_OBJECT = r'"{}"\s*:\s*(\{{[^{{}}]*\}}|\[[^\[\]]*\])'
+_DIRECTION_MARKS = dict.fromkeys(map(ord, "\u200e\u200f"), None)
+# Detail bullets shown elsewhere in the report (identifiers, the store's own rating).
+_SKIPPED_SPECS = frozenset(
+    {"asin", "customer reviews", "best sellers rank", "commentaires client"}
+    | {"classement des meilleures ventes", "date first available"}
+)
+
+
+def _clean(text: str) -> str:
+    return " ".join(text.translate(_DIRECTION_MARKS).split())
+
+
+def _twister(html: str, key: str) -> object:
+    match = re.search(_TWISTER_OBJECT.format(key), html)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group(1))
+    except ValueError:
+        return None
+
+
+def _variations(html: str) -> tuple[list[ProductOption], list[Variant]]:
+    """Options and variants from the twister data; empty when any piece is missing."""
+    values = _twister(html, "variationValues")
+    labels = _twister(html, "variationDisplayLabels")
+    dimensions = _twister(html, "dimensions")
+    by_asin = _twister(html, "dimensionValuesDisplayData")
+    if not (isinstance(values, dict) and isinstance(dimensions, list)):
+        return [], []
+    labels = labels if isinstance(labels, dict) else {}
+    options = [
+        ProductOption(name=str(labels.get(dim, dim)), values=[str(v) for v in values[dim]])
+        for dim in dimensions
+        if isinstance(values.get(dim), list) and values[dim]
+    ]
+    variants = [
+        Variant(title=" / ".join(map(str, parts)), sku=asin)
+        for asin, parts in (by_asin.items() if isinstance(by_asin, dict) else [])
+        if isinstance(parts, list) and parts
+    ]
+    return options, variants
+
+
+def _specs(root: Node) -> dict[str, str]:
+    specs: dict[str, str] = {}
+    pairs: list[tuple[str, str]] = []
+    for item in root.select(SELECTORS["product_detail_bullets"]):
+        key, sep, value = _clean(item.text()).partition(":")
+        if sep:
+            pairs.append((key, value))
+    for row in root.select(SELECTORS["product_spec_rows"]):
+        cells = [_clean(cell.text()) for cell in row.select(SELECTORS["product_spec_cells"])]
+        if len(cells) == 2:
+            pairs.append((cells[0], cells[1]))
+    for key, value in pairs:
+        key, value = key.strip(), value.strip()
+        if key and value and key.lower() not in _SKIPPED_SPECS:
+            specs.setdefault(key, value)
+    return specs
+
+
+def product_details(root: Node, html: str) -> dict[str, object]:
+    """Photos, "About this item" bullets, technical details and variants of a product page."""
+    images = list(dict.fromkeys(_HIRES.findall(html)))
+    landing = root.select_one(SELECTORS["product_image"])
+    hires = landing.attrs.get("data-old-hires", "") if landing else ""
+    if not images and hires.startswith(("https://", "http://")):
+        images = [hires]
+    bullets = [
+        text for item in root.select(SELECTORS["product_bullets"]) if (text := _clean(item.text()))
+    ]
+    options, variants = _variations(html)
+    return {
+        "images": images,
+        "description": bullets,
+        "specs": _specs(root),
+        "options": options,
+        "variants": variants,
+    }
+
+
 def parse_product_page(url: str, html: str) -> Product | None:
     """Title, brand and ASIN from a product page; None when the title is missing."""
     root = parse_html(html)
@@ -170,7 +264,7 @@ def parse_product_page(url: str, html: str) -> Product | None:
         brand=brand,
         identifiers={"asin": asin} if asin else {},
         identified_by="asin" if asin else "title",
-    )
+    ).model_copy(update=product_details(root, html))
 
 
 def raise_if_blocked(page: LoadedPage, market: str = "ca") -> None:
@@ -318,6 +412,10 @@ class PageSession(Protocol):
 
     async def load(self, url: str) -> LoadedPage: ...
 
+    async def load_more(
+        self, url: str, button: str, items: str, clicks: int, pause: float
+    ) -> LoadedPage: ...
+
     def stop(self, error: ReviewFinderError) -> None: ...
 
 
@@ -378,29 +476,30 @@ class AmazonSource(ReviewSource):
         return match_search_result(product, parse_search_results(html))
 
     async def _read_reviews(self, asin: str) -> list[Review]:
+        url = f"{self._base_url}/product-reviews/{asin}"
+        root = parse_html(await self._load(url, more_clicks=self._max_pages - 1))
+        blocks = len(root.select(SELECTORS["review"]))
         reviews: dict[str, Review] = {}
-        blocks = 0
-        for page in range(1, self._max_pages + 1):
-            url = f"{self._base_url}/product-reviews/{asin}?pageNumber={page}"
-            root = parse_html(await self._load(url))
-            blocks += len(root.select(SELECTORS["review"]))
-            new = [
-                r
-                for r in _reviews_in(root, self.name, self._base_url, Circle.CANADA)
-                if r.id not in reviews
-            ]
-            reviews.update((r.id, r) for r in new)
-            if not new or root.select_one(SELECTORS["next_page"]) is None:
-                break
+        for review in _reviews_in(root, self.name, self._base_url, Circle.CANADA):
+            reviews.setdefault(review.id, review)
         if blocks and not reviews:
             # The markup changed under us: failing keeps the empty result out of the cache.
             raise SourceError(self.name, "reviews present but none parsed (selectors changed?)")
         return list(reviews.values())
 
-    async def _load(self, url: str) -> str:
+    async def _load(self, url: str, more_clicks: int = 0) -> str:
         await self._sleep(PAGE_DELAY_SECONDS)
         try:
-            page = await self._session.load(url)
+            if more_clicks > 0:
+                page = await self._session.load_more(
+                    url,
+                    SELECTORS["show_more"],
+                    SELECTORS["review"],
+                    more_clicks,
+                    PAGE_DELAY_SECONDS,
+                )
+            else:
+                page = await self._session.load(url)
             raise_if_blocked(page, self._market.value)
         except CaptchaDetected as error:
             self._session.stop(error)

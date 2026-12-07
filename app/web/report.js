@@ -100,16 +100,22 @@
 
   function features() {
     const p = data.product;
-    if (!p.brand && !p.options.length && !p.variants.length && !p.description.length) return null;
+    if (!p.brand && !p.options.length && !p.variants.length && !p.description.length && !p.specs.length) {
+      return null;
+    }
     const card = section("Características");
     const facts = [];
     if (p.brand) facts.push(["Marca", p.brand]);
     p.options.forEach(([name, values]) => facts.push([name, values.join(", ")]));
+    p.specs.forEach(([name, value]) => facts.push([name, value]));
     if (facts.length) {
       card.append(el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])));
     }
     if (p.variants.length) {
-      const row = (cells, tag) => el("tr", {}, ...cells.map((c) => el(tag, {}, c || "—")));
+      // Amazon gives no price per variant: then the column is left out.
+      const priced = p.variants.some((v) => v[1]);
+      const pick = (cells) => (priced ? cells : [cells[0], cells[2]]);
+      const row = (cells, tag) => el("tr", {}, ...pick(cells).map((c) => el(tag, {}, c || "—")));
       card.append(
         el("h3", {}, `Variantes (${p.variants.length})`),
         el(
@@ -118,7 +124,7 @@
           el(
             "table",
             { className: "variants" },
-            el("thead", {}, row(["Variante", "Precio", "SKU"], "th")),
+            el("thead", {}, row(["Variante", "Precio", p.code_label], "th")),
             el("tbody", {}, ...p.variants.map((v) => row(v, "td"))),
           ),
         ),
@@ -126,7 +132,7 @@
     }
     if (p.description.length) {
       card.append(
-        el("h3", {}, "Descripción de la tienda"),
+        el("h3", {}, p.code_label === "ASIN" ? "Sobre este producto" : "Descripción de la tienda"),
         el("div", { className: "description" }, ...p.description.map((t) => el("p", {}, t))),
       );
     }

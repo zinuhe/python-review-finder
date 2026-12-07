@@ -16,6 +16,7 @@ class FakeHandle:
         self.pages = pages or {}
         self.loaded: list[str] = []
         self.shown: list[str] = []
+        self.more: list[tuple[str, str, str, int, float]] = []
         self.closed = False
 
     async def load(self, url: str) -> LoadedPage:
@@ -25,6 +26,12 @@ class FakeHandle:
     async def read(self, url: str) -> LoadedPage:
         self.loaded.append(url)
         return self.pages.get(url, LoadedPage(url=url, html="{}"))
+
+    async def load_more(
+        self, url: str, button: str, items: str, clicks: int, pause: float
+    ) -> LoadedPage:
+        self.more.append((url, button, items, clicks, pause))
+        return await self.load(url)
 
     async def show(self, url: str) -> None:
         self.shown.append(url)
@@ -210,3 +217,20 @@ async def test_read_returns_the_raw_body_and_respects_stop(tmp_path: Path) -> No
 
 def test_loaded_page_status_defaults_to_200() -> None:
     assert LoadedPage(url="u", html="h").status == 200
+
+
+async def test_load_more_passes_the_clicks_to_the_browser(tmp_path: Path) -> None:
+    recorder = Recorder(listening=[True])
+    session = _session(tmp_path, recorder)
+    page = await session.load_more("https://www.amazon.ca/r", "button.more", "li", 4, 3.0)
+    assert page.url == "https://www.amazon.ca/r"
+    assert recorder.handle.more == [("https://www.amazon.ca/r", "button.more", "li", 4, 3.0)]
+
+
+async def test_stopped_session_refuses_load_more(tmp_path: Path) -> None:
+    recorder = Recorder(listening=[True])
+    session = _session(tmp_path, recorder)
+    session.stop(CaptchaDetected("robot check"))
+    with pytest.raises(CaptchaDetected):
+        await session.load_more("https://www.amazon.ca/r", "button.more", "li", 4, 3.0)
+    assert recorder.handle.more == []

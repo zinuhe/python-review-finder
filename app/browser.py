@@ -21,6 +21,7 @@ from typing import Protocol
 
 from playwright.async_api import Browser, Page, Playwright, Response, async_playwright
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.config import Settings
 from app.errors import BrowserError, ReviewFinderError
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 STARTUP_TIMEOUT_SECONDS = 15.0
 _POLL_SECONDS = 0.25
 _PAGE_TIMEOUT_MS = 45_000
+_MORE_TIMEOUT_MS = 15_000
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,10 @@ class BrowserHandle(Protocol):
     async def load(self, url: str) -> LoadedPage: ...
 
     async def read(self, url: str) -> LoadedPage: ...
+
+    async def load_more(
+        self, url: str, button: str, items: str, clicks: int, pause: float
+    ) -> LoadedPage: ...
 
     async def show(self, url: str) -> None: ...
 
@@ -121,6 +127,37 @@ class _PlaywrightHandle:
     async def load(self, url: str) -> LoadedPage:
         page, response = await self._new_tab(url)
         try:
+            return LoadedPage(
+                url=page.url,
+                html=await page.content(),
+                status=response.status if response else 200,
+            )
+        except PlaywrightError as error:
+            raise BrowserError(f"could not read {url}: {error}") from error
+        finally:
+            await page.close()
+
+    async def load_more(
+        self, url: str, button: str, items: str, clicks: int, pause: float
+    ) -> LoadedPage:
+        page, response = await self._new_tab(url)
+        try:
+            for _ in range(clicks):
+                more = page.locator(button).first
+                if not await more.count() or not await more.is_visible():
+                    break
+                before = await page.locator(items).count()
+                await asyncio.sleep(pause)
+                await more.click(timeout=_MORE_TIMEOUT_MS)
+                try:
+                    await page.wait_for_function(
+                        "([selector, count]) => document.querySelectorAll(selector).length > count",
+                        arg=[items, before],
+                        timeout=_MORE_TIMEOUT_MS,
+                    )
+                except PlaywrightTimeoutError:
+                    logger.info("no more items appeared after clicking %s on %s", button, url)
+                    break
             return LoadedPage(
                 url=page.url,
                 html=await page.content(),
@@ -255,6 +292,15 @@ class DedicatedBrowser:
         if self._stopped is not None:
             raise self._stopped
         return await (await self.open()).read(url)
+
+    async def load_more(
+        self, url: str, button: str, items: str, clicks: int, pause: float
+    ) -> LoadedPage:
+        """Load ``url``, then click ``button`` up to ``clicks`` times, ``pause`` seconds before
+        each click, while each click adds ``items``; the page as it is at the end."""
+        if self._stopped is not None:
+            raise self._stopped
+        return await (await self.open()).load_more(url, button, items, clicks, pause)
 
     async def show(self, url: str) -> None:
         """Open ``url`` in a tab that stays open for the user (used by ``login``)."""

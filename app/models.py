@@ -38,6 +38,8 @@ class Product(Frozen):
     description: list[str] = []
     options: list[ProductOption] = []
     variants: list[Variant] = []
+    # Technical details as the store labels them, e.g. {"Product Dimensions": "..."}.
+    specs: dict[str, str] = {}
 
 
 class Review(Frozen):

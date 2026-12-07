@@ -50,8 +50,11 @@ def photo(url: str) -> dict[str, str]:
     if host.endswith(_RESIZING_HOSTS) or "/cdn/shop/" in parts.path:
         return {"thumb": _with_width(url, THUMB_WIDTH), "full": url}
     if "amazon" in host:
+        # Without the size suffix Amazon serves the original; "._SL240_." asks for 240 px.
         full = urlunsplit(parts._replace(path=_AMAZON_SIZE.sub(".", parts.path)))
-        return {"thumb": url, "full": full}
+        stem, dot, ext = full.rpartition(".")
+        thumb = f"{stem}._SL{THUMB_WIDTH}_.{ext}" if dot and ext.isalpha() else full
+        return {"thumb": thumb, "full": full}
     return {"thumb": url, "full": url}
 
 
@@ -120,6 +123,8 @@ def report_data(report: Report, reviews: Mapping[Circle, Mapping[str, Review]]) 
             "images": [photo(u) for u in product.images if is_web_url(u)],
             "options": [[o.name, o.values] for o in product.options],
             "variants": [[v.title, v.price, v.sku] for v in product.variants],
+            "code_label": "ASIN" if product.identified_by == "asin" else "SKU",
+            "specs": [[k, v] for k, v in product.specs.items()],
             "description": product.description,
         },
         "verdict": report.verdict,

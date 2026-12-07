@@ -192,6 +192,9 @@ async def test_invalid_json_raises_source_error() -> None:
         ("https://www.eonfitfitness.com/FR-CA/products/x", Circle.CANADA, True),
         ("https://www.eonfitfitness.com/fr-ca", Circle.CANADA, True),
         ("https://www.eonfitfitness.com/products/fr-ca-rack", Circle.CANADA, False),
+        # Amazon is not a Shopify store: Judge.me has nothing there.
+        ("https://www.amazon.ca/dp/B0F291YTTT", Circle.CANADA, False),
+        ("https://amazon.ca/dp/B0F291YTTT", Circle.QUEBEC, False),
     ],
 )
 def test_supports_only_the_stores_own_market(url: str, circle: Circle, expected: bool) -> None:
