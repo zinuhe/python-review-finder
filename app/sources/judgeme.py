@@ -104,9 +104,7 @@ class JudgeMeSource(ReviewSource):
         # Only when the product page carries Judge.me's widget (see app.sources.widgets):
         # a store using another one answered 404 and was listed as unavailable.
         return (
-            circle is not Circle.USA
-            and "judgeme" in product.widgets
-            and is_canadian_store(product.url)
+            circle is not Circle.USA and "judgeme" in product.widgets and is_canadian_store(product)
         )
 
     async def fetch(self, product: Product, circle: Circle) -> list[Review]:

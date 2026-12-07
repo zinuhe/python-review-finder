@@ -35,7 +35,10 @@ Findings that shape the design:
   supports a product only when its widget is there: no request is wasted on stores that do not
   use it. Judge.me keeps its current behavior.
 - **Circles:** same rule as Judge.me: a Canadian store (`.ca` host or `-ca` locale) feeds
-  Quebec and Canada; Quebec keeps French reviews or a Quebec location.
+  Quebec and Canada; Quebec keeps French reviews or a Quebec location. Amended 2026-12-07: a
+  store whose page says `Shopify.country = "CA"` counts too (Canadian brands on `.com`, such
+  as frankandoak.com and provinceofcanada.com). That value is the market the page is served
+  for, so a foreign store selling in Canada may also say "CA".
 - **Limits:** at most 500 reviews per widget and product, pages fetched one after another.
 - **Origins:** new labels "incentivada (recibió algo a cambio)" and "copiada de otra tienda de
   la marca"; imported ones reuse "importada de otra plataforma".

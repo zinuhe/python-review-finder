@@ -416,3 +416,13 @@ async def test_review_widgets_on_the_page_are_recorded() -> None:
 async def test_no_widgets_without_markers() -> None:
     identifier, _ = _identifier({URL: _html({"@type": "Product", "name": "Plain"})})
     assert (await identifier.identify(URL)).widgets == {}
+
+
+async def test_shopify_store_country_is_recorded() -> None:
+    page = _html(
+        {"@type": "Product", "name": "Socks"},
+        extra=SHOPIFY_MARK + '<script>Shopify.country = "CA";</script>',
+    )
+    data = {"product": {"id": 1, "title": "Socks"}}
+    identifier, _ = _identifier({URL: page, URL + ".json": httpx.Response(200, json=data)})
+    assert (await identifier.identify(URL)).store_country == "CA"

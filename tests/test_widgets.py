@@ -9,7 +9,7 @@ from app.errors import SourceError
 from app.models import Circle, Product
 from app.sources.okendo import OkendoSource
 from app.sources.stamped import StampedSource
-from app.sources.widgets import detect_widgets
+from app.sources.widgets import detect_widgets, store_country
 from app.sources.yotpo import YotpoSource
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -22,7 +22,9 @@ def _fixture(name: str) -> object:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
-def _product(widgets: dict[str, dict[str, str]], url: str = URL) -> Product:
+def _product(
+    widgets: dict[str, dict[str, str]], url: str = URL, store_country: str | None = None
+) -> Product:
     return Product(
         url=url,
         title="Socks",
@@ -30,6 +32,7 @@ def _product(widgets: dict[str, dict[str, str]], url: str = URL) -> Product:
         identifiers={},
         identified_by="title",
         widgets=widgets,
+        store_country=store_country,
     )
 
 
@@ -87,27 +90,43 @@ def test_okendo_product_falls_back_to_the_shopify_id() -> None:
     assert detect_widgets(URL, page, "7") == {"okendo": {"subscriber": SUB, "product": "shopify-7"}}
 
 
+def test_reads_the_store_country_shopify_writes_in_the_page() -> None:
+    page = '<script>Shopify.country = "CA";\nShopify.currency = {"active":"CAD"};</script>'
+    assert store_country(page) == "CA"
+    assert store_country("<p>no Shopify here</p>") is None
+
+
 # --- which products and circles ------------------------------------------------------------
 
+COM = "https://shop.example.com/products/socks"
 OKENDO = {"okendo": {"subscriber": SUB, "product": "shopify-8326298468538"}}
 
 
 @pytest.mark.parametrize(
-    ("widgets", "url", "circle", "expected"),
+    ("widgets", "url", "country", "circle", "expected"),
     [
-        (OKENDO, URL, Circle.QUEBEC, True),
-        (OKENDO, URL, Circle.CANADA, True),
-        (OKENDO, URL, Circle.USA, False),
-        ({}, URL, Circle.CANADA, False),  # the store does not use Okendo
-        (OKENDO, "https://shop.example.com/products/socks", Circle.CANADA, False),
-        (OKENDO, "https://shop.example.com/fr-ca/products/socks", Circle.QUEBEC, True),
+        (OKENDO, URL, None, Circle.QUEBEC, True),
+        (OKENDO, URL, None, Circle.CANADA, True),
+        (OKENDO, URL, None, Circle.USA, False),
+        ({}, URL, None, Circle.CANADA, False),  # the store does not use Okendo
+        (OKENDO, COM, None, Circle.CANADA, False),
+        (OKENDO, "https://shop.example.com/fr-ca/products/socks", None, Circle.QUEBEC, True),
+        # A Canadian brand on a .com domain (frankandoak.com, provinceofcanada.com).
+        (OKENDO, COM, "CA", Circle.QUEBEC, True),
+        (OKENDO, COM, "CA", Circle.USA, False),
+        (OKENDO, COM, "US", Circle.CANADA, False),
+        (OKENDO, "https://www.amazon.ca/dp/B0F291YTTT", "CA", Circle.CANADA, False),
     ],
 )
 def test_supports_canadian_stores_using_the_widget(
-    widgets: dict[str, dict[str, str]], url: str, circle: Circle, expected: bool
+    widgets: dict[str, dict[str, str]],
+    url: str,
+    country: str | None,
+    circle: Circle,
+    expected: bool,
 ) -> None:
     client, _ = _client([])
-    assert OkendoSource(client).supports(_product(widgets, url), circle) is expected
+    assert OkendoSource(client).supports(_product(widgets, url, country), circle) is expected
 
 
 # --- Okendo ---------------------------------------------------------------------------------

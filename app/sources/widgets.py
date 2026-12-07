@@ -31,6 +31,8 @@ DEFAULT_MAX_REVIEWS = 500
 # A Canadian Shopify locale as the first path segment: /en-ca/, /fr-ca/, ...
 _CA_LOCALE = re.compile(r"^/[a-z]{2}-ca/", re.IGNORECASE)
 _WEB_URL = re.compile(r"^https?://", re.IGNORECASE)
+# What Shopify writes in every store page: Shopify.country = "CA";
+_STORE_COUNTRY = re.compile(r'Shopify\.country\s*=\s*"([A-Z]{2})"')
 
 # Judge.me's widget markup (class names "jdgm-..."): its endpoint needs no key from the page.
 _JUDGEME = re.compile(r"""class=["'][^"']*\bjdgm-""")
@@ -43,13 +45,29 @@ _STAMPED_KEY = re.compile(r'data-api-key="(pubkey-[A-Za-z0-9]+)"')
 _STAMPED_PRODUCT = re.compile(r'id="stamped-main-widget"[^>]*?data-product-id="(\d+)"')
 
 
-def is_canadian_store(url: str) -> bool:
-    """A .ca store, or a Canadian locale (/en-ca/, /fr-ca/) of another one."""
-    parts = urlsplit(url)
+def store_country(html: str) -> str | None:
+    """The country a Shopify store page says it serves (Shopify.country), if it says one."""
+    found = _STORE_COUNTRY.search(html)
+    return found.group(1) if found else None
+
+
+def is_canadian_store(product: Product) -> bool:
+    """A .ca store, a Canadian locale (/en-ca/, /fr-ca/) of another one, or a store whose page
+    says Canada (Canadian brands on .com: frankandoak.com, provinceofcanada.com).
+
+    Shopify.country is the market the page is served for. For a visitor in Canada, a foreign
+    store selling in Canada may say "CA" too; no page or endpoint tells the store's home
+    country apart (meta.json answers 403).
+    """
+    parts = urlsplit(product.url)
     host = (parts.hostname or "").lower()
     if host == "amazon.ca" or host.endswith(".amazon.ca"):
         return False  # not a Shopify store
-    return host.endswith(".ca") or bool(_CA_LOCALE.search(parts.path + "/"))
+    return (
+        host.endswith(".ca")
+        or bool(_CA_LOCALE.search(parts.path + "/"))
+        or product.store_country == "CA"
+    )
 
 
 def detect_widgets(url: str, html: str, shopify_id: str | None) -> dict[str, dict[str, str]]:
@@ -104,7 +122,7 @@ class WidgetSource(ReviewSource):
         return (
             circle is not Circle.USA
             and self.widget in product.widgets
-            and is_canadian_store(product.url)
+            and is_canadian_store(product)
         )
 
     async def fetch(self, product: Product, circle: Circle) -> list[Review]:

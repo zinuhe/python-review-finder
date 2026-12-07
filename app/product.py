@@ -12,7 +12,7 @@ from app.errors import BrowserError, CaptchaDetected, ProductNotFound, ReviewFin
 from app.http import USER_AGENT, describe_http_error, describe_status
 from app.models import Product, ProductOption, Variant
 from app.sources.amazon import asin_from_url, parse_product_page, product_from_url, raise_if_blocked
-from app.sources.widgets import detect_widgets
+from app.sources.widgets import detect_widgets, store_country
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +282,12 @@ class ProductIdentifier:
         if product is None:
             raise ProductNotFound(f"no product data found at {_shown(url)}")
         # Which review widgets the page carries, read once here for their sources.
-        return product.model_copy(update={"widgets": detect_widgets(url, page, shopify_id)})
+        return product.model_copy(
+            update={
+                "widgets": detect_widgets(url, page, shopify_id),
+                "store_country": store_country(page),
+            }
+        )
 
     async def _shopify_json(self, url: str) -> object:
         parts = urlsplit(url)

@@ -43,6 +43,8 @@ class Product(Frozen):
     # Review widgets on the store page and their public ids,
     # e.g. {"okendo": {"subscriber": ..., "product": ...}}.
     widgets: dict[str, dict[str, str]] = {}
+    # The country a Shopify store writes in its page (Shopify.country), e.g. "CA".
+    store_country: str | None = None
 
 
 class Review(Frozen):

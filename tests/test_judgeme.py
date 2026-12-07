@@ -348,3 +348,14 @@ async def test_review_without_badge_has_no_origin() -> None:
     source, _ = _source([_page(_review_html("x1", "Nice rack"))])
     reviews = await source.fetch(_product(), Circle.CANADA)
     assert reviews[0].origin is None
+
+
+def test_supports_a_canadian_store_on_a_com_domain() -> None:
+    # Shopify writes the store's country in the page (Shopify.country): a .com URL alone
+    # left Canadian brands such as frankandoak.com out.
+    source, _ = _source()
+    product = _product("https://www.eonfitfitness.com/products/x").model_copy(
+        update={"store_country": "CA"}
+    )
+    assert source.supports(product, Circle.QUEBEC)
+    assert not source.supports(product, Circle.USA)
