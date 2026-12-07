@@ -40,7 +40,8 @@ async def test_eonfit_page_identified_by_first_variant_sku() -> None:
     assert product.identified_by == "sku"
     assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
     assert product.url == URL
-    assert seen == [URL]  # JSON-LD was enough: no .json request
+    # A Shopify page: the .json is read for photos and details (404 here: JSON-LD is kept).
+    assert seen == [URL, URL + ".json"]
 
 
 async def test_gtin_wins_over_sku() -> None:
@@ -241,7 +242,7 @@ async def test_page_request_identifies_the_tool_honestly() -> None:
 
     identifier = ProductIdentifier(httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     await identifier.identify(URL)
-    assert agents == ["python-review-finder/0.1 (personal research tool)"]
+    assert agents == ["python-review-finder/0.1 (personal research tool)"] * 2
 
 
 # --- Store pages through the dedicated browser -----------------------------------------------
@@ -265,7 +266,7 @@ async def test_store_page_is_read_through_the_browser_when_given() -> None:
     client, seen = _http_never()
     product = await ProductIdentifier(client, pages=pages).identify(URL)
     assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
-    assert pages.read_urls == [URL]
+    assert pages.read_urls == [URL, JSON_URL]
     assert seen == []
 
 
@@ -298,4 +299,103 @@ async def test_store_page_falls_back_to_http_when_browser_unavailable() -> None:
     identifier, seen = _identifier({URL: httpx.Response(200, text=page)})
     product = await ProductIdentifier(identifier._client, pages=pages).identify(URL)
     assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
-    assert seen == [URL]
+    assert seen == [URL, JSON_URL]
+
+
+# --- Photos and characteristics ---------------------------------------------------------------
+
+SHOPIFY_MARK = '<link href="https://cdn.shopify.com/x.css">'
+
+
+async def test_shopify_json_adds_photos_options_variants_and_description() -> None:
+    page = (FIXTURES / "eonfit_product.html").read_text(encoding="utf-8")
+    data = (FIXTURES / "eonfit_product.json").read_text(encoding="utf-8")
+    identifier, _ = _identifier(
+        {URL: httpx.Response(200, text=page), URL + ".json": httpx.Response(200, text=data)}
+    )
+    product = await identifier.identify(URL)
+    # Identification still comes from JSON-LD; the .json only adds details.
+    assert product.identifiers == {"sku": "EONFIT-E2-V2-BK-SD-CA"}
+    assert product.images == [
+        "https://cdn.shopify.com/s/files/1/0703/2327/3983/files/"
+        "EonfitOmniE22.0PowerRackstdbk_7.png?v=1771057110"
+    ]
+    assert [(o.name, o.values[:2]) for o in product.options] == [
+        ("Color", ["Black", "Red"]),
+        ("Type", ["Standard", "Pro"]),
+    ]
+    assert [(v.title, v.price, v.sku) for v in product.variants] == [
+        ("Black / Standard", "499.00", "EONFIT-E2-V2-BK-SD-CA"),
+        ("Black / Pro", "589.00", "EONFIT-E2-V2-BK-PRO-CA"),
+    ]
+    assert product.description[0] == "About this item"
+    assert product.description[1].startswith("An All Around Power rack -- N")
+
+
+async def test_body_html_becomes_plain_text_blocks() -> None:
+    body = (
+        "<h2>About</h2><ul><li><span>Strong &amp; <strong>safe</strong></span></li>"
+        "<li>Two<br>lines</li></ul><p><img src='x.png'></p><p>  </p><script>bad()</script>"
+    )
+    data = {"product": {"title": "T", "variants": [], "body_html": body}}
+    identifier, _ = _identifier(
+        {URL: _html(extra=SHOPIFY_MARK), URL + ".json": httpx.Response(200, json=data)}
+    )
+    product = await identifier.identify(URL)
+    assert product.description == ["About", "Strong & safe", "Two", "lines"]
+
+
+async def test_shopify_default_title_placeholders_are_dropped() -> None:
+    data = {
+        "product": {
+            "title": "T",
+            "options": [{"name": "Title", "values": ["Default Title"]}],
+            "variants": [{"title": "Default Title", "price": "10.00", "sku": "S"}],
+            "images": [{"src": "javascript:alert(1)"}, {"src": "https://cdn.shopify.com/a.png"}],
+        }
+    }
+    identifier, _ = _identifier(
+        {URL: _html(extra=SHOPIFY_MARK), URL + ".json": httpx.Response(200, json=data)}
+    )
+    product = await identifier.identify(URL)
+    assert product.options == []
+    assert [(v.title, v.price) for v in product.variants] == [("Única", "10.00")]
+    assert product.images == ["https://cdn.shopify.com/a.png"]  # only http(s) URLs
+
+
+async def test_json_ld_image_and_description_are_read() -> None:
+    block = {
+        "@type": "Product",
+        "name": "Widget",
+        "image": [
+            "https://shop.example/a.jpg",
+            {"@type": "ImageObject", "url": "https://shop.example/b.jpg"},
+            "https://shop.example/a.jpg",
+        ],
+        "description": "First line.\n\nSecond &amp; last.",
+    }
+    identifier, seen = _identifier({URL: _html(block)})
+    product = await identifier.identify(URL)
+    assert product.images == ["https://shop.example/a.jpg", "https://shop.example/b.jpg"]
+    assert product.description == ["First line.", "Second & last."]
+    assert seen == [URL]  # not a Shopify page
+
+
+async def test_shopify_details_replace_json_ld_ones() -> None:
+    block = {"@type": "Product", "name": "W", "image": "https://shop.example/small.jpg"}
+    data = {"product": {"title": "W", "images": [{"src": "https://cdn.shopify.com/big.png"}]}}
+    identifier, _ = _identifier(
+        {URL: _html(block, extra=SHOPIFY_MARK), URL + ".json": httpx.Response(200, json=data)}
+    )
+    product = await identifier.identify(URL)
+    assert product.title == "W"
+    assert product.images == ["https://cdn.shopify.com/big.png"]
+
+
+async def test_unreadable_shopify_json_keeps_json_ld_details() -> None:
+    block = {"@type": "Product", "name": "W", "image": "https://shop.example/a.jpg"}
+    identifier, _ = _identifier(
+        {URL: _html(block, extra=SHOPIFY_MARK), URL + ".json": httpx.Response(200, text="{bad")}
+    )
+    product = await identifier.identify(URL)
+    assert product.images == ["https://shop.example/a.jpg"]

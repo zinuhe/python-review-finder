@@ -54,13 +54,95 @@
     return el("span", {}, " (", span, ")");
   }
 
+  // A thumbnail that opens the real photo; `label` is drawn over it (e.g. the review number).
+  function thumb(photo, alt, label) {
+    const a = link(photo.full, "");
+    if (a.nodeType !== Node.ELEMENT_NODE) return a;
+    a.className = "thumb";
+    a.title = alt;
+    a.append(el("img", { src: photo.thumb, alt: alt, loading: "lazy", referrerPolicy: "no-referrer" }));
+    if (label) a.append(el("span", { className: "thumb-label" }, label));
+    return a;
+  }
+
+  // A row of thumbnails: the first `max` shown, the rest behind a "ver las N" button.
+  function gallery(items, render, max, className) {
+    const box = el("div", { className: "gallery " + (className || "") });
+    items.forEach((item, i) => {
+      const node = render(item, i);
+      if (i >= max) node.hidden = true;
+      box.append(node);
+    });
+    if (items.length > max) {
+      const more = el("button", { type: "button", className: "more" }, `ver las ${items.length}`);
+      more.addEventListener("click", () => {
+        box.querySelectorAll("[hidden]").forEach((node) => (node.hidden = false));
+        more.remove();
+      });
+      box.append(more);
+    }
+    return box;
+  }
+
   function header() {
     const p = data.product;
-    return el(
+    const head = el(
       "header",
       {},
-      el("h1", {}, p.title),
       el("p", { className: "product-link" }, link(p.url, p.url_text)),
+      el("h1", {}, p.title),
+    );
+    if (p.images.length) {
+      head.append(gallery(p.images, (img, i) => thumb(img, `Foto ${i + 1} del producto`), 8, "product-photos"));
+    }
+    return head;
+  }
+
+  function features() {
+    const p = data.product;
+    if (!p.brand && !p.options.length && !p.variants.length && !p.description.length) return null;
+    const card = section("Características");
+    const facts = [];
+    if (p.brand) facts.push(["Marca", p.brand]);
+    p.options.forEach(([name, values]) => facts.push([name, values.join(", ")]));
+    if (facts.length) {
+      card.append(el("dl", { className: "facts" }, ...facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])));
+    }
+    if (p.variants.length) {
+      const row = (cells, tag) => el("tr", {}, ...cells.map((c) => el(tag, {}, c || "—")));
+      card.append(
+        el("h3", {}, `Variantes (${p.variants.length})`),
+        el(
+          "div",
+          { className: "table-wrap" },
+          el(
+            "table",
+            { className: "variants" },
+            el("thead", {}, row(["Variante", "Precio", "SKU"], "th")),
+            el("tbody", {}, ...p.variants.map((v) => row(v, "td"))),
+          ),
+        ),
+      );
+    }
+    if (p.description.length) {
+      card.append(
+        el("h3", {}, "Descripción de la tienda"),
+        el("div", { className: "description" }, ...p.description.map((t) => el("p", {}, t))),
+      );
+    }
+    return card;
+  }
+
+  function reviewPhotos() {
+    const photos = data.groups.flatMap((g) =>
+      g.reviews.flatMap((r) => r.photos.map((photo) => ({ photo, number: r.number }))),
+    );
+    photos.sort((a, b) => a.number - b.number);
+    if (!photos.length) return null;
+    return section(
+      "Fotos de las reseñas",
+      el("p", { className: "hint" }, `${photos.length} fotos. El número es el de la reseña; la foto se abre en tamaño real.`),
+      gallery(photos, (p) => thumb(p.photo, `Foto de la reseña ${p.number}`, String(p.number)), Infinity, "review-gallery"),
     );
   }
 
@@ -119,14 +201,12 @@
     if (r.reasons.length) {
       article.append(el("p", { className: "reason" }, "Motivo: " + r.reasons.join("; ") + "."));
     }
-    const links = [];
-    r.photos.forEach((url, i) => links.push(link(url, "Foto " + (i + 1))));
-    if (r.link) links.push(link(r.link, "Enlace"));
-    if (links.length) {
-      const p = el("p", { className: "links" });
-      links.forEach((node, i) => p.append(i ? " · " : "", node));
-      article.append(p);
+    if (r.photos.length) {
+      const box = el("div", { className: "gallery small" });
+      r.photos.forEach((photo, i) => box.append(thumb(photo, `Foto ${i + 1} de la reseña ${r.number}`)));
+      article.append(box);
     }
+    if (r.link) article.append(el("p", { className: "links" }, link(r.link, "Enlace")));
     return article;
   }
 
@@ -183,10 +263,14 @@
   });
 
   app.replaceChildren(
-    header(),
-    section("Veredicto", el("p", { className: "verdict" }, data.verdict)),
-    ...data.circles.map(circle),
-    ...footer(),
-    reviews() || document.createTextNode(""),
+    ...[
+      header(),
+      features(),
+      section("Veredicto", el("p", { className: "verdict" }, data.verdict)),
+      ...data.circles.map(circle),
+      ...footer(),
+      reviews(),
+      reviewPhotos(),
+    ].filter(Boolean),
   );
 })();

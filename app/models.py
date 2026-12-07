@@ -15,12 +15,29 @@ class Circle(StrEnum):
     USA = "usa"
 
 
+class ProductOption(Frozen):
+    name: str
+    values: list[str]
+
+
+class Variant(Frozen):
+    title: str
+    price: str | None = None
+    sku: str | None = None
+
+
 class Product(Frozen):
+    # The URL exactly as the user gave it.
     url: str
     title: str
     brand: str | None
     identifiers: dict[str, str]
     identified_by: Literal["gtin", "asin", "sku", "title"]
+    # What the store page says about the product (for the report; never used to search).
+    images: list[str] = []
+    description: list[str] = []
+    options: list[ProductOption] = []
+    variants: list[Variant] = []
 
 
 class Review(Frozen):

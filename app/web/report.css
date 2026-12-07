@@ -53,9 +53,117 @@ header h1 {
 }
 
 .product-link {
-  margin: 0 0 24px;
+  margin: 0 0 8px;
   color: var(--muted);
+  font-size: 0.9rem;
   word-break: break-all;
+}
+
+header {
+  margin-bottom: 24px;
+}
+
+.gallery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0 0;
+}
+
+.thumb {
+  position: relative;
+  display: block;
+  width: 96px;
+  height: 96px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--quote);
+}
+
+.thumb[hidden] {
+  display: none;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.product-photos .thumb {
+  width: 120px;
+  height: 120px;
+  background: #fff;
+}
+
+.product-photos .thumb img {
+  object-fit: contain;
+}
+
+.gallery.small .thumb {
+  width: 64px;
+  height: 64px;
+}
+
+.thumb-label {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table.variants {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+table.variants th,
+table.variants td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+table.variants th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+table.variants td:nth-child(2) {
+  white-space: nowrap;
+}
+
+.description p {
+  margin: 0 0 8px;
 }
 
 a {

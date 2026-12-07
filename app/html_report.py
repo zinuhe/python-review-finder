@@ -11,9 +11,11 @@ URLs, and the JS writes every text with ``textContent`` (never as HTML).
 
 import html
 import json
+import re
 from collections.abc import Mapping
 from importlib.resources import files
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.models import Circle, CircleSummary, Report, Review
 from app.report import (
@@ -27,6 +29,30 @@ from app.report import (
 )
 
 _WEB = files("app") / "web"
+THUMB_WIDTH = 240
+# Hosts that resize an image from a ``width`` query parameter.
+_RESIZING_HOSTS = ("cdn.shopify.com", "review-images.judgeme.com")
+# Amazon's size suffix before the extension, e.g. "._SY88_." or "._AC_UL320_.".
+_AMAZON_SIZE = re.compile(r"\._[A-Za-z0-9_,]+_?\.(?=[a-z]+$)")
+
+
+def _with_width(url: str, width: int) -> str:
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "width"]
+    query.append(("width", str(width)))
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def photo(url: str) -> dict[str, str]:
+    """A small image for the thumbnail and the real photo it opens."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host.endswith(_RESIZING_HOSTS) or "/cdn/shop/" in parts.path:
+        return {"thumb": _with_width(url, THUMB_WIDTH), "full": url}
+    if "amazon" in host:
+        full = urlunsplit(parts._replace(path=_AMAZON_SIZE.sub(".", parts.path)))
+        return {"thumb": url, "full": full}
+    return {"thumb": url, "full": url}
 
 
 def _web_url(url: str | None) -> str | None:
@@ -46,7 +72,7 @@ def _review(review: Review, listing: Listing, product_url: str) -> dict[str, Any
         "origin": origin_label(review.origin) if review.origin else None,
         "title": review.title,
         "paragraphs": [p.strip() for p in review.body.splitlines() if p.strip()],
-        "photos": [u for u in dict.fromkeys(review.photo_urls) if is_web_url(u)],
+        "photos": [photo(u) for u in dict.fromkeys(review.photo_urls) if is_web_url(u)],
         "link": _web_url(link),
         "reasons": listing.reasons.get(review.id, []),
     }
@@ -90,6 +116,11 @@ def report_data(report: Report, reviews: Mapping[Circle, Mapping[str, Review]]) 
             "url_text": product.url,
             "identified_by": f"Identificado {IDENTIFIED_BY[product.identified_by]}.",
             "identifiers": [[k, v] for k, v in product.identifiers.items()],
+            "brand": product.brand,
+            "images": [photo(u) for u in product.images if is_web_url(u)],
+            "options": [[o.name, o.values] for o in product.options],
+            "variants": [[v.title, v.price, v.sku] for v in product.variants],
+            "description": product.description,
         },
         "verdict": report.verdict,
         "contradictions": report.contradictions,

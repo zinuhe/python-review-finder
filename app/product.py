@@ -1,3 +1,4 @@
+import html
 import json
 import logging
 import re
@@ -9,7 +10,7 @@ import httpx
 from app.browser import LoadedPage
 from app.errors import BrowserError, CaptchaDetected, ProductNotFound, ReviewFinderError
 from app.http import USER_AGENT, describe_http_error, describe_status
-from app.models import Product
+from app.models import Product, ProductOption, Variant
 from app.sources.amazon import asin_from_url, parse_product_page, product_from_url, raise_if_blocked
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,10 @@ _LD_JSON = re.compile(
 )
 _SHOPIFY_MARKERS = ("cdn.shopify.com", "Shopify.shop")
 _PRODUCT_TYPES = {"Product", "ProductGroup"}
+_WEB_URL = re.compile(r"^https?://", re.IGNORECASE)
+_SCRIPT = re.compile(r"<(script|style)\b.*?</\1\s*>", re.DOTALL | re.IGNORECASE)
+_BLOCK_TAG = re.compile(r"</?(?:p|li|ul|ol|h[1-6]|br|div|tr|table|section)\b[^>]*>", re.IGNORECASE)
+_TAG = re.compile(r"<[^>]*>")
 
 
 def _shown(url: str) -> str:
@@ -66,6 +71,65 @@ def _identifiers(node: dict[str, Any]) -> dict[str, str]:
     return found
 
 
+def _web(url: object) -> str | None:
+    text = _text(url)
+    return text if text and _WEB_URL.match(text) else None
+
+
+def _images(value: object) -> list[str]:
+    """JSON-LD ``image``: a URL, an ImageObject, or a list of either; http(s) only, deduped."""
+    items = value if isinstance(value, list) else [value]
+    urls = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("url") or item.get("contentUrl")
+        if url := _web(item):
+            urls.append(url)
+    return list(dict.fromkeys(urls))
+
+
+def _lines(markup: str) -> list[str]:
+    """Store description (HTML or plain text) as plain-text blocks, one per paragraph or item."""
+    text = _SCRIPT.sub(" ", markup)
+    text = _BLOCK_TAG.sub("\n", text)
+    text = html.unescape(_TAG.sub("", text))
+    return [line for raw in text.splitlines() if (line := " ".join(raw.split()))]
+
+
+def _shopify_details(product: dict[str, Any]) -> dict[str, Any]:
+    """Photos, options, variants and description from Shopify's <url>.json product."""
+    options = [
+        ProductOption(name=name, values=values)
+        for option in product.get("options", [])
+        if isinstance(option, dict)
+        and (name := _text(option.get("name")))
+        and (values := [v for raw in option.get("values", []) if (v := _text(raw))])
+        and values != ["Default Title"]
+    ]
+    variants = [
+        Variant(
+            title="Única" if title == "Default Title" else title,
+            price=_text(variant.get("price")),
+            sku=_text(variant.get("sku")),
+        )
+        for variant in product.get("variants", [])
+        if isinstance(variant, dict) and (title := _text(variant.get("title")))
+    ]
+    images = [
+        url
+        for image in product.get("images", [])
+        if isinstance(image, dict) and (url := _web(image.get("src")))
+    ]
+    body = product.get("body_html")
+    details: dict[str, Any] = {"options": options, "variants": variants}
+    # Empty lists from the .json never erase what JSON-LD already found.
+    if images := list(dict.fromkeys(images)):
+        details["images"] = images
+    if isinstance(body, str) and (description := _lines(body)):
+        details["description"] = description
+    return details
+
+
 def _build(url: str, title: str | None, brand: str | None, identifiers: dict[str, str]) -> Product:
     if not title:
         raise ProductNotFound(f"no product name found at {_shown(url)}")
@@ -95,7 +159,14 @@ def _from_json_ld(url: str, html: str) -> Product | None:
                 for variant in _walk(node.get("hasVariant", [])):
                     if identifiers := _identifiers(variant):
                         break
-            return _build(url, title, _brand(node.get("brand")), identifiers)
+            product = _build(url, title, _brand(node.get("brand")), identifiers)
+            description = node.get("description")
+            return product.model_copy(
+                update={
+                    "images": _images(node.get("image")),
+                    "description": _lines(description) if isinstance(description, str) else [],
+                }
+            )
     return None
 
 
@@ -110,7 +181,10 @@ def _from_shopify_json(url: str, payload: object) -> Product | None:
     if gtin := next((b for v in variants if (b := _text(v.get("barcode")))), None):
         identifiers["gtin"] = gtin
     title = _text(product.get("title"))
-    return _build(url, title, _text(product.get("vendor")), identifiers) if title else None
+    if not title:
+        return None
+    found = _build(url, title, _text(product.get("vendor")), identifiers)
+    return found.model_copy(update=_shopify_details(product))
 
 
 class PageLoader(Protocol):
@@ -189,18 +263,26 @@ class ProductIdentifier:
     async def identify(self, url: str) -> Product:
         if asin_from_url(url):
             return await self._identify_amazon(url)
-        html = await self._get_text(url)
-        if product := _from_json_ld(url, html):
-            return product
-        if any(marker in html for marker in _SHOPIFY_MARKERS):
-            parts = urlsplit(url)
-            json_url = urlunsplit(
-                (parts.scheme, parts.netloc, parts.path.rstrip("/") + ".json", "", "")
-            )
-            try:
-                payload = json.loads(await self._get_text(json_url))
-            except ProductNotFound, ValueError:
-                payload = None
-            if product := _from_shopify_json(url, payload):
-                return product
-        raise ProductNotFound(f"no product data found at {_shown(url)}")
+        page = await self._get_text(url)
+        product = _from_json_ld(url, page)
+        if any(marker in page for marker in _SHOPIFY_MARKERS):
+            # Read even when JSON-LD identified the product: the .json has the photos,
+            # options, variants and description. If it cannot be read, JSON-LD's are kept.
+            payload = await self._shopify_json(url)
+            if product is None:
+                product = _from_shopify_json(url, payload)
+            elif isinstance(payload, dict) and isinstance(payload.get("product"), dict):
+                product = product.model_copy(update=_shopify_details(payload["product"]))
+        if product is None:
+            raise ProductNotFound(f"no product data found at {_shown(url)}")
+        return product
+
+    async def _shopify_json(self, url: str) -> object:
+        parts = urlsplit(url)
+        json_url = urlunsplit(
+            (parts.scheme, parts.netloc, parts.path.rstrip("/") + ".json", "", "")
+        )
+        try:
+            return json.loads(await self._get_text(json_url))
+        except ProductNotFound, ValueError:
+            return None
