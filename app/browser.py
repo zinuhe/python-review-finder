@@ -9,6 +9,13 @@ cookies: they stay inside that profile.
 ``DedicatedBrowser`` starts ``settings.browser_executable`` if nothing listens on the debugging
 port, connects with Playwright's ``connect_over_cdp`` and loads pages in new tabs of the
 profile's own context. ``close()`` only disconnects: the browser stays open for the user.
+
+The browser works without taking the focus from the app the user is in (measured on macOS):
+it starts with no window (``--no-startup-window``; a normal start brings it to the front, even
+through ``open -g``) and opens its tabs in the background with CDP's ``Target.createTarget``
+(Playwright's ``new_page`` brings the window to the front). ``--disable-backgrounding-occluded-
+windows`` keeps pages behind other windows running normally. Only ``show`` (``login``) brings
+its tab to the front, because the user has to type there.
 """
 
 import asyncio
@@ -19,7 +26,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from playwright.async_api import Browser, Page, Playwright, Response, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    CDPSession,
+    Page,
+    Playwright,
+    Response,
+    async_playwright,
+)
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -84,6 +99,8 @@ def browser_command(settings: Settings) -> list[str]:
         f"--user-data-dir={settings.browser_profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
+        "--no-startup-window",
+        "--disable-backgrounding-occluded-windows",
     ]
 
 
@@ -105,17 +122,32 @@ def _port_is_listening(port: int) -> bool:
 
 
 class _PlaywrightHandle:
-    """Thin adapter over Playwright; not unit-tested (it needs a real browser)."""
+    """Thin adapter over Playwright; tests cover how it opens tabs with a fake browser."""
 
     def __init__(self, playwright: Playwright, browser: Browser) -> None:
         self._playwright = playwright
         self._browser = browser
+        self._cdp: CDPSession | None = None
+        # Tabs are created one at a time, so each caller gets the tab it asked for.
+        self._tab_lock = asyncio.Lock()
 
-    async def _new_tab(self, url: str) -> tuple[Page, Response | None]:
+    async def _background_page(self, context: BrowserContext) -> Page:
+        """A new tab that does not bring the browser to the front."""
+        async with self._tab_lock:
+            if self._cdp is None:
+                self._cdp = await self._browser.new_browser_cdp_session()
+            async with context.expect_page(lambda page: page.url == "about:blank") as tab:
+                await self._cdp.send(
+                    "Target.createTarget", {"url": "about:blank", "background": True}
+                )
+            return await tab.value
+
+    async def _new_tab(self, url: str, front: bool = False) -> tuple[Page, Response | None]:
         if not self._browser.contexts:
             raise BrowserError("the dedicated browser has no browser context to use")
+        context = self._browser.contexts[0]
         try:
-            page = await self._browser.contexts[0].new_page()
+            page = await (context.new_page() if front else self._background_page(context))
         except PlaywrightError as error:
             raise BrowserError(f"could not open a tab in the browser: {error}") from error
         try:
@@ -191,7 +223,7 @@ class _PlaywrightHandle:
             await page.close()
 
     async def show(self, url: str) -> None:
-        page, _ = await self._new_tab(url)
+        page, _ = await self._new_tab(url, front=True)
         try:
             await page.bring_to_front()
         except PlaywrightError as error:

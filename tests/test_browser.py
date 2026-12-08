@@ -1,10 +1,15 @@
+import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.browser import (
     DedicatedBrowser,
     LoadedPage,
+    _PlaywrightHandle,
     browser_command,
 )
 from app.config import Settings
@@ -81,7 +86,16 @@ def test_browser_command_uses_dedicated_profile_and_debug_port(tmp_path: Path) -
         f"--user-data-dir={tmp_path / 'browser-profile'}",
         "--no-first-run",
         "--no-default-browser-check",
+        "--no-startup-window",
+        "--disable-backgrounding-occluded-windows",
     ]
+
+
+def test_browser_command_starts_without_a_window(tmp_path: Path) -> None:
+    # A normal start brings the browser to the front, taking the focus from the user's app.
+    command = browser_command(Settings(data_dir=tmp_path))
+    assert "--no-startup-window" in command
+    assert "--disable-backgrounding-occluded-windows" in command
 
 
 async def test_open_launches_browser_when_port_is_free(tmp_path: Path) -> None:
@@ -234,3 +248,120 @@ async def test_stopped_session_refuses_load_more(tmp_path: Path) -> None:
     with pytest.raises(CaptchaDetected):
         await session.load_more("https://www.amazon.ca/r", "button.more", "li", 4, 3.0)
     assert recorder.handle.more == []
+
+
+class FakeResponse:
+    status = 200
+
+
+class FakeTab:
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.closed = False
+        self.fronted = False
+
+    async def goto(self, url: str, **_: Any) -> FakeResponse:
+        self.url = url
+        return FakeResponse()
+
+    async def content(self) -> str:
+        return "<html></html>"
+
+    async def close(self) -> None:
+        self.closed = True
+
+    async def bring_to_front(self) -> None:
+        self.fronted = True
+
+
+class FakeWaiter:
+    def __init__(self) -> None:
+        self.future: asyncio.Future[FakeTab] = asyncio.get_running_loop().create_future()
+
+    @property
+    def value(self) -> asyncio.Future[FakeTab]:
+        return self.future
+
+
+class FakeContext:
+    def __init__(self) -> None:
+        self.front_tabs: list[FakeTab] = []
+        self.tabs: list[FakeTab] = []
+        self.waiters: list[tuple[Callable[[FakeTab], bool] | None, FakeWaiter]] = []
+
+    async def new_page(self) -> FakeTab:
+        tab = FakeTab("about:blank")
+        self.front_tabs.append(tab)
+        return tab
+
+    @asynccontextmanager
+    async def expect_page(
+        self, predicate: Callable[[FakeTab], bool] | None = None
+    ) -> AsyncIterator[FakeWaiter]:
+        waiter = FakeWaiter()
+        self.waiters.append((predicate, waiter))
+        yield waiter
+
+    def open_tab(self, url: str) -> None:
+        tab = FakeTab(url)
+        self.tabs.append(tab)
+        for predicate, waiter in self.waiters:
+            if not waiter.future.done() and (predicate is None or predicate(tab)):
+                waiter.future.set_result(tab)
+
+
+class FakeCDP:
+    def __init__(self, context: FakeContext) -> None:
+        self.context = context
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def send(self, method: str, params: dict[str, Any]) -> dict[str, str]:
+        self.sent.append((method, params))
+        await asyncio.sleep(0)
+        self.context.open_tab(params["url"])
+        return {"targetId": f"t{len(self.sent)}"}
+
+
+class FakeBrowser:
+    def __init__(self) -> None:
+        self.contexts = [FakeContext()]
+        self.sessions: list[FakeCDP] = []
+
+    async def new_browser_cdp_session(self) -> FakeCDP:
+        self.sessions.append(FakeCDP(self.contexts[0]))
+        return self.sessions[-1]
+
+
+def _handle(browser: FakeBrowser) -> _PlaywrightHandle:
+    return _PlaywrightHandle(playwright=Any, browser=browser)  # type: ignore[arg-type]
+
+
+async def test_pages_load_in_background_tabs() -> None:
+    # Playwright's new_page brings the browser window to the front; a background tab does not.
+    browser = FakeBrowser()
+    handle = _handle(browser)
+    await asyncio.gather(
+        handle.load("https://shop.example/a"), handle.load("https://shop.example/b")
+    )
+    context = browser.contexts[0]
+    assert context.front_tabs == []
+    assert len(browser.sessions) == 1
+    assert browser.sessions[0].sent == [
+        ("Target.createTarget", {"url": "about:blank", "background": True}),
+        ("Target.createTarget", {"url": "about:blank", "background": True}),
+    ]
+    assert sorted(tab.url for tab in context.tabs) == [
+        "https://shop.example/a",
+        "https://shop.example/b",
+    ]
+    assert all(tab.closed for tab in context.tabs)
+
+
+async def test_show_brings_its_tab_to_the_front() -> None:
+    browser = FakeBrowser()
+    await _handle(browser).show("https://www.amazon.ca/gp/sign-in.html")
+    (tab,) = browser.contexts[0].front_tabs
+    assert tab.url == "https://www.amazon.ca/gp/sign-in.html"
+    assert tab.fronted
+    assert not tab.closed
+    assert browser.sessions == []
