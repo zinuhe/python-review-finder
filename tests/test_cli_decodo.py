@@ -111,3 +111,99 @@ def test_decodo_usage_shows_the_local_count(
     assert f"Month: {month}" in result.output
     assert "Requests billed: 2 of 50 (48 left)" in result.output
     assert "failed (not billed): 1" in result.output
+
+
+# --- related videos -------------------------------------------------------------------------
+
+
+async def test_the_video_provider_setting_picks_the_class() -> None:
+    from app.config import VideoProvider
+    from app.videos import DecodoVideoSource, YoutubeApiSource
+
+    async with httpx.AsyncClient() as client:
+        assert cli.build_video_source(Settings(), client) is None
+        off = cli.build_video_source(Settings(video_provider=VideoProvider.OFF), client)
+        decodo = cli.build_video_source(Settings(video_provider=VideoProvider.DECODO), client)
+        api = cli.build_video_source(Settings(video_provider=VideoProvider.API), client)
+    assert off is None
+    assert isinstance(decodo, DecodoVideoSource)
+    assert isinstance(api, YoutubeApiSource)
+
+
+def test_run_with_the_api_video_provider_and_no_key_fails_before_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    finder = StubFinder()
+    use_finder(monkeypatch, finder)
+    result = runner.invoke(
+        cli.app,
+        [
+            "run",
+            "https://shop.example/p",
+            "--out",
+            str(tmp_path / "r.md"),
+            "--video-provider",
+            "api",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "REVIEW_FINDER_YOUTUBE_API_KEY" in result.output
+    assert finder.calls == []
+
+
+def test_run_with_the_decodo_video_provider_and_no_decodo_key_fails_before_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    finder = StubFinder()
+    use_finder(monkeypatch, finder)
+    result = runner.invoke(
+        cli.app,
+        [
+            "run",
+            "https://shop.example/p",
+            "--out",
+            str(tmp_path / "r.md"),
+            "--video-provider",
+            "decodo",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "REVIEW_FINDER_DECODO_KEY" in result.output
+    assert finder.calls == []
+
+
+def test_run_passes_the_chosen_video_provider_to_the_finder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.config import VideoProvider
+
+    monkeypatch.setenv("REVIEW_FINDER_YOUTUBE_API_KEY", "fake")
+    use_finder(monkeypatch, StubFinder())
+    seen: list[VideoProvider] = []
+
+    def fake_finder(settings: Settings, client: object, session: object = None) -> StubFinder:
+        seen.append(settings.video_provider)
+        return StubFinder()
+
+    monkeypatch.setattr(cli, "build_finder", fake_finder)
+    out = tmp_path / "r.md"
+    for option, expected in (
+        (["--video-provider", "api"], VideoProvider.API),
+        ([], VideoProvider.OFF),
+    ):
+        result = runner.invoke(
+            cli.app, ["run", "https://shop.example/p", "--out", str(out), *option]
+        )
+        assert result.exit_code == 0, result.output
+        assert seen[-1] is expected
+
+
+def test_the_video_provider_comes_from_its_env_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import VideoProvider
+
+    monkeypatch.setenv("REVIEW_FINDER_VIDEO_PROVIDER", "api")
+    monkeypatch.setenv("REVIEW_FINDER_YOUTUBE_API_KEY", "k-from-env")
+    settings = Settings()
+    assert settings.video_provider is VideoProvider.API
+    assert settings.youtube_api_key is not None
+    assert "k-from-env" not in repr(settings)

@@ -26,6 +26,7 @@ from app.report import (
     circle_sections,
     is_web_url,
     origin_label,
+    video_meta,
 )
 
 _WEB = files("app") / "web"
@@ -134,6 +135,9 @@ def report_data(report: Report, reviews: Mapping[Circle, Mapping[str, Review]]) 
             _circle(by_circle[c], list(reviews.get(c, {})), listing)
             for c in CIRCLE_HEADINGS
             if c in by_circle
+        ],
+        "videos": [
+            {"title": v.title, "url": _web_url(v.url), "meta": video_meta(v)} for v in report.videos
         ],
         "groups": [
             {

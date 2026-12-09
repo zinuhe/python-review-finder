@@ -104,6 +104,19 @@ class DecodoClient:
         Raises ``SourceError`` when there is no key, the monthly cap is reached, the request
         fails or Decodo cannot scrape the page.
         """
+        content = await self.scrape({"url": url, "headless": "html", "geo": self._geo})
+        if not isinstance(content, str):
+            raise SourceError(SOURCE, f"unexpected content for {url}")
+        return content
+
+    async def scrape(self, body: dict[str, object]) -> object:
+        """The ``content`` Decodo returns for a ``/scrape`` request body (a page or a template).
+
+        A template such as ``{"target": "youtube_search", "query": "..."}`` returns data (a list
+        or an object, or a JSON string) instead of HTML. Same errors as ``render``; a billed page
+        counts against the monthly cap, a failed task does not.
+        """
+        what = str(body.get("url") or f"{body.get('target')} {body.get('query')}")
         if self._key is None:
             raise SourceError(SOURCE, "no key: set REVIEW_FINDER_DECODO_KEY (see .env.example)")
         status = self._usage.status()
@@ -111,7 +124,6 @@ class DecodoClient:
             raise SourceError(
                 SOURCE, f"monthly cap of {status.cap} requests reached ({status.month})"
             )
-        body = {"url": url, "headless": "html", "geo": self._geo}
         headers = {"Authorization": f"Bearer {self._key.get_secret_value()}"}
         try:
             response = await self._client.post(
@@ -122,19 +134,18 @@ class DecodoClient:
         except httpx.HTTPStatusError as error:
             raise SourceError(SOURCE, describe_http_error(error)) from error
         except (httpx.HTTPError, ValueError) as error:
-            raise SourceError(SOURCE, f"could not scrape {url}: {type(error).__name__}") from error
-        html = _content(data)
-        if html is None:
+            raise SourceError(SOURCE, f"could not scrape {what}: {type(error).__name__}") from error
+        content = _content(data)
+        if content is None:
             self._usage.record(billed=False)
             code = data.get("status_code") if isinstance(data, dict) else None
-            raise SourceError(SOURCE, f"could not scrape {url} (task failed, code {code})")
+            raise SourceError(SOURCE, f"could not scrape {what} (task failed, code {code})")
         self._usage.record(billed=True)
-        return html
+        return content
 
 
-def _content(data: object) -> str | None:
+def _content(data: object) -> object | None:
     results = data.get("results") if isinstance(data, dict) else None
     if not isinstance(results, list) or not results or not isinstance(results[0], dict):
         return None
-    content = results[0].get("content")
-    return content if isinstance(content, str) else None
+    return results[0].get("content")

@@ -4,10 +4,11 @@ from typing import Protocol
 
 from app.cache import FileCache, product_key
 from app.errors import ReviewFinderError, SourceError
-from app.models import Circle, CircleSummary, Product, Report, Review, SourceResult
+from app.models import Circle, CircleSummary, Product, Report, Review, SourceResult, Video
 from app.sources.base import ReviewSource
 from app.sources.registry import SourceRegistry
 from app.summarizer import VERDICT_FAILED
+from app.videos import VideoSource
 
 logger = logging.getLogger(__name__)
 
@@ -60,11 +61,13 @@ class ReviewFinder:
         registry: SourceRegistry,
         cache: FileCache,
         summarizer: SummarizerLike,
+        videos: VideoSource | None = None,
     ) -> None:
         self._identifier = identifier
         self._registry = registry
         self._cache = cache
         self._summarizer = summarizer
+        self._videos = videos
 
     async def preflight(self) -> None:
         """Cheap check that the model is reachable, before any source is queried."""
@@ -109,14 +112,44 @@ class ReviewFinder:
             logger.warning("verdict failed: %s", error, exc_info=True)
             unavailable.append(f"{VERDICT_LABEL}: {_reason(error)}")
             verdict, contradictions = VERDICT_FAILED, []
+        videos = await self._find_videos(product, key, use_cache, unavailable)
         report = Report(
             product=product,
             summaries=summaries,
             unavailable=unavailable,
             verdict=verdict,
             contradictions=contradictions,
+            videos=videos,
         )
         return report, reviews_by_circle
+
+    async def _find_videos(
+        self, product: Product, key: str, use_cache: bool, unavailable: list[str]
+    ) -> list[Video]:
+        """Related videos from the chosen provider; a failure is listed, never fatal."""
+        if self._videos is None:
+            return []
+        source = self._videos
+        if use_cache:
+            try:
+                cached = self._cache.get_videos(key, source.name)
+            except Exception as error:
+                logger.warning("cache read failed for %s: %s", source.name, error)
+                cached = None
+            if cached is not None:
+                return cached
+        try:
+            videos = await source.search(product)
+        except Exception as error:
+            level = logging.DEBUG if isinstance(error, ReviewFinderError) else logging.WARNING
+            logger.log(level, "video source %s failed: %s", source.name, error, exc_info=error)
+            unavailable.append(f"{source.name}: {_reason(error)}")
+            return []
+        try:
+            self._cache.put_videos(key, source.name, videos)
+        except Exception as error:
+            logger.warning("cache write failed for %s: %s", source.name, error)
+        return videos
 
     async def _collect_usa(
         self,

@@ -17,6 +17,7 @@ Sources (`app/sources/`):
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `okendo.py`, `yotpo.py`, `stamped.py`: the other review widgets Shopify stores use, read from their public widget endpoints (no browser needed). `widgets.py` finds which widgets a product page carries, and their public ids, when the product is identified; each of these sources, Judge.me included, runs only when its widget is on the page. Reviews of other products the store groups with this one are left out. They feed Quebec and Canada for Canadian stores: a `.ca` domain, a `-ca` locale (`/fr-ca/`) or a page that says `Shopify.country = "CA"`.
 - `reddit.py`: Reddit threads that mention the product, from Reddit's public JSON (blocked today, see Known limits).
+- `app/videos.py` (not a review source): related YouTube videos at the end of the report, from Decodo or the official YouTube API (see "Related videos (optional)").
 - `reddit_decodo.py`: the same Reddit circles, read as rendered pages through Decodo (optional, chosen with `--reddit-provider decodo`; see "Decodo (optional)" below). Only one of the two Reddit readers is registered in a run.
 - `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
 
@@ -85,6 +86,24 @@ This count is local and starts empty: it misses requests made by hand outside th
 
 **Where it can fail.** Reddit changes its page markup without notice. If threads are found but no comment parses, the source reports an error instead of an empty result. The page requests take 15 to 25 seconds each, so a Decodo run is slower than the native one.
 
+### Related videos (optional)
+
+The report can end with a list of YouTube videos about the product (title, channel, date, views, length, link). They are links for you, not evidence: the summaries do not use them. Choose where they come from with `--video-provider` (or `REVIEW_FINDER_VIDEO_PROVIDER`, or the web page's selector); the default is `off`.
+
+| Provider | Needs | Cost |
+|---|---|---|
+| `decodo` | `REVIEW_FINDER_DECODO_KEY` | 1 Decodo request per run (counted by `decodo-usage`) |
+| `api` | `REVIEW_FINDER_YOUTUBE_API_KEY` | 101 YouTube quota units per run, out of the 10 000 a project gets each day |
+
+```bash
+.venv/bin/review-finder run $URL --video-provider decodo
+.venv/bin/review-finder run $URL --video-provider api
+```
+
+**Getting a YouTube API key.** In the Google Cloud Console create a project, enable "YouTube Data API v3", then Credentials, Create credentials, API key. Restrict the key to that API. Put it in `.env` as `REVIEW_FINDER_YOUTUBE_API_KEY=` (see `.env.example`). It is sent in the `x-goog-api-key` header, never in the URL, and never printed. The quota numbers are YouTube's defaults; check your project's quota page.
+
+Both providers search with the brand and model plus "review", then keep only videos whose title or channel mention the brand (at the start of a word, so "EonfitOmni" counts) or a model token, with the videos that name the model first. A brand's other products can still appear after those. Up to `REVIEW_FINDER_YOUTUBE_MAX_VIDEOS` (8) are kept, and the result is cached for 7 days like the reviews (`--no-cache` asks again). If the provider fails, the report is still written and says so under "Fuentes no disponibles". Using YouTube through Decodo goes against YouTube's terms for automated access, like the other Decodo uses; the official API is the permitted way.
+
 ## Using it
 
 ```
@@ -98,6 +117,7 @@ URL=https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca
 .venv/bin/review-finder --verbose run $URL             # log progress
 .venv/bin/review-finder --help
 .venv/bin/review-finder run $URL --reddit-provider decodo   # Reddit through Decodo (see above)
+.venv/bin/review-finder run $URL --video-provider api      # related videos (decodo or api)
 .venv/bin/review-finder decodo-usage                        # this month's Decodo count
 .venv/bin/review-finder web                                 # small local page (http://127.0.0.1:8765)
 ```

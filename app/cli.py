@@ -9,7 +9,7 @@ import typer
 
 from app.browser import DedicatedBrowser
 from app.cache import FileCache, product_key
-from app.config import RedditProvider, Settings, get_settings
+from app.config import RedditProvider, Settings, VideoProvider, get_settings
 from app.decodo import DecodoClient, DecodoUsage
 from app.errors import ReviewFinderError
 from app.html_report import HtmlReport
@@ -27,6 +27,7 @@ from app.sources.registry import SourceRegistry
 from app.sources.stamped import StampedSource
 from app.sources.yotpo import YotpoSource
 from app.summarizer import Summarizer, ollama_hint
+from app.videos import DecodoVideoSource, VideoSource, YoutubeApiSource
 
 HTTP_TIMEOUT = 20.0
 
@@ -80,6 +81,30 @@ def build_reddit_source(settings: Settings, client: httpx.AsyncClient) -> Review
     return RedditSource(client, subreddits)
 
 
+def build_video_source(settings: Settings, client: httpx.AsyncClient) -> VideoSource | None:
+    """The related-videos provider the settings pick (``video_provider``); None when off."""
+    if settings.video_provider is VideoProvider.DECODO:
+        usage = DecodoUsage(settings.decodo_usage_path, settings.decodo_monthly_cap)
+        decodo = DecodoClient(client, settings.decodo_key, usage, geo=settings.decodo_geo)
+        return DecodoVideoSource(decodo, settings.youtube_max_videos)
+    if settings.video_provider is VideoProvider.API:
+        return YoutubeApiSource(client, settings.youtube_api_key, settings.youtube_max_videos)
+    return None
+
+
+def missing_key(settings: Settings) -> str | None:
+    """A message when the providers the settings pick need a key that is not set."""
+    needs_decodo = (
+        settings.reddit_provider is RedditProvider.DECODO
+        or settings.video_provider is VideoProvider.DECODO
+    )
+    if needs_decodo and settings.decodo_key is None:
+        return "The decodo provider needs REVIEW_FINDER_DECODO_KEY (see .env.example)."
+    if settings.video_provider is VideoProvider.API and settings.youtube_api_key is None:
+        return "The api video provider needs REVIEW_FINDER_YOUTUBE_API_KEY (see .env.example)."
+    return None
+
+
 def build_sources(
     settings: Settings, client: httpx.AsyncClient, session: DedicatedBrowser | None = None
 ) -> list[ReviewSource]:
@@ -115,6 +140,7 @@ def build_finder(
         SourceRegistry(build_sources(settings, client, browser)),
         FileCache(settings.cache_dir),
         Summarizer(settings, client=client),
+        videos=build_video_source(settings, client),
     )
 
 
@@ -193,6 +219,14 @@ def run_command(
             "through Decodo; needs REVIEW_FINDER_DECODO_KEY).",
         ),
     ] = None,
+    video_provider: Annotated[
+        VideoProvider | None,
+        typer.Option(
+            "--video-provider",
+            help="Related YouTube videos: off (default), decodo (needs REVIEW_FINDER_DECODO_KEY) "
+            "or api (YouTube Data API; needs REVIEW_FINDER_YOUTUBE_API_KEY).",
+        ),
+    ] = None,
 ) -> None:
     """Collect the reviews, summarize them and write the report (Markdown and HTML page)."""
     if out is not None:
@@ -200,8 +234,10 @@ def run_command(
     settings = get_settings()
     if reddit_provider is not None:
         settings = settings.model_copy(update={"reddit_provider": reddit_provider})
-    if settings.reddit_provider is RedditProvider.DECODO and settings.decodo_key is None:
-        raise fail("The decodo provider needs REVIEW_FINDER_DECODO_KEY (see .env.example).")
+    if video_provider is not None:
+        settings = settings.model_copy(update={"video_provider": video_provider})
+    if message := missing_key(settings):
+        raise fail(message)
     try:
         report, reviews = asyncio.run(_run(settings, url, use_cache=not no_cache))
     except ReviewFinderError as error:

@@ -7,9 +7,9 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
-from app.models import Circle, Product, SourceResult
+from app.models import Circle, Product, SourceResult, Video
 
 _PREFERRED_KINDS = ("gtin", "asin", "sku")
 
@@ -38,6 +38,7 @@ def product_key(product: Product) -> str:
 
 
 DEFAULT_TTL = timedelta(days=7)
+_VIDEOS = TypeAdapter(list[Video])
 
 
 class FileCache:
@@ -66,12 +67,31 @@ class FileCache:
     def put(self, key: str, result: SourceResult) -> None:
         if result.error is not None or not result.reviews:
             return
-        path = self._path(key, result.circle, result.source)
+        self._write(self._path(key, result.circle, result.source), result.model_dump_json())
+
+    def _videos_path(self, key: str, source: str) -> Path:
+        return self._root / key / "videos" / f"{source}.json"
+
+    def get_videos(self, key: str, source: str) -> list[Video] | None:
+        path = self._videos_path(key, source)
+        try:
+            if time.time() - path.stat().st_mtime > self._ttl.total_seconds():
+                return None
+            return _VIDEOS.validate_json(path.read_text(encoding="utf-8"))
+        except OSError, ValidationError, ValueError:
+            return None
+
+    def put_videos(self, key: str, source: str, videos: list[Video]) -> None:
+        """Empty lists are not stored, like reviews: a failed or empty search is retried."""
+        if videos:
+            self._write(self._videos_path(key, source), _VIDEOS.dump_json(videos).decode())
+
+    def _write(self, path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-                tmp.write(result.model_dump_json())
+                tmp.write(text)
             Path(tmp_name).replace(path)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)

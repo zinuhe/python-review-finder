@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from app.config import RedditProvider, Settings, get_settings
+from app.config import RedditProvider, Settings, VideoProvider, get_settings
 
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 _MAX_FORM_BYTES = 4096
@@ -46,6 +46,7 @@ def render_page(body: str, head: str = "") -> str:
 def render_form(message: str = "") -> str:
     notice = f"<p><strong>{html.escape(message)}</strong></p>" if message else ""
     options = "".join(f'<option value="{p.value}">{p.value}</option>' for p in RedditProvider)
+    video_options = "".join(f'<option value="{p.value}">{p.value}</option>' for p in VideoProvider)
     return render_page(
         f"""<h1>review-finder</h1>{notice}
 <form method="post" action="/run">
@@ -55,13 +56,23 @@ def render_form(message: str = "") -> str:
 <select id="provider" name="provider">{options}</select>
 <small>native: JSON público (hoy bloqueado). decodo: páginas renderizadas por Decodo,
 cuenta contra tu plan gratis; <code>review-finder decodo-usage</code> muestra el conteo.</small>
+<label for="video">Videos de YouTube</label>
+<select id="video" name="video">{video_options}</select>
+<small>off: sin videos. decodo: búsqueda por Decodo (cuenta contra tu plan).
+api: API oficial de YouTube (cuota diaria; necesita REVIEW_FINDER_YOUTUBE_API_KEY).</small>
 <label class="check"><input type="checkbox" name="no_cache" value="1"> Ignorar la caché</label>
 <button type="submit">Generar reporte</button>
 </form>"""
     )
 
 
-def build_command(url: str, provider: RedditProvider, no_cache: bool, out: Path) -> list[str]:
+def build_command(
+    url: str,
+    provider: RedditProvider,
+    no_cache: bool,
+    out: Path,
+    video: VideoProvider = VideoProvider.OFF,
+) -> list[str]:
     """The ``review-finder run`` command for the form values; raises ValueError on a bad link."""
     parts = urlsplit(url.strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -74,6 +85,8 @@ def build_command(url: str, provider: RedditProvider, no_cache: bool, out: Path)
         url.strip(),
         "--reddit-provider",
         provider.value,
+        "--video-provider",
+        video.value,
         "--out",
         str(out),
     ]
@@ -111,11 +124,17 @@ class JobStore:
         self._root = settings.data_dir / "web"
         self._jobs: dict[str, Job] = {}
 
-    def start(self, url: str, provider: RedditProvider, no_cache: bool) -> Job:
+    def start(
+        self,
+        url: str,
+        provider: RedditProvider,
+        no_cache: bool,
+        video: VideoProvider = VideoProvider.OFF,
+    ) -> Job:
         job_id = uuid.uuid4().hex
         directory = self._root / job_id
         directory.mkdir(parents=True)
-        command = build_command(url, provider, no_cache, directory / "report.md")
+        command = build_command(url, provider, no_cache, directory / "report.md", video)
         with (directory / "run.log").open("wb") as log:
             process = subprocess.Popen(  # noqa: S603 - argument list, no shell, checked link
                 command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
@@ -213,7 +232,8 @@ def make_handler(store: JobStore, port: int) -> type[BaseHTTPRequestHandler]:
             url = form.get("url", [""])[0]
             try:
                 provider = RedditProvider(form.get("provider", ["native"])[0])
-                job = store.start(url, provider, no_cache="no_cache" in form)
+                video = VideoProvider(form.get("video", ["off"])[0])
+                job = store.start(url, provider, no_cache="no_cache" in form, video=video)
             except ValueError as error:
                 self._send(400, render_form(str(error)))
                 return

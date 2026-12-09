@@ -20,6 +20,14 @@ class RedditProvider(StrEnum):
     DECODO = "decodo"
 
 
+class VideoProvider(StrEnum):
+    """Where related videos come from: nowhere (default), Decodo or YouTube's official API."""
+
+    OFF = "off"
+    DECODO = "decodo"
+    API = "api"
+
+
 class Settings(BaseSettings):
     """Application settings; every field can be overridden with a REVIEW_FINDER_* variable."""
 
@@ -42,6 +50,10 @@ class Settings(BaseSettings):
     # Free plan: 10 000 requests a month; the source stops before going over this local count.
     decodo_monthly_cap: int = Field(default=10_000, ge=0)
     decodo_geo: str = "Canada"
+    video_provider: VideoProvider = VideoProvider.OFF
+    # YouTube Data API v3 key (Google Cloud Console); sent in a header, never printed.
+    youtube_api_key: SecretStr | None = None
+    youtube_max_videos: int = Field(default=8, ge=1, le=20)
 
     @property
     def cache_dir(self) -> Path:

@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from datetime import date
 from urllib.parse import urlsplit
 
-from app.models import Circle, CircleSummary, Claim, Report, Review
+from app.models import Circle, CircleSummary, Claim, Report, Review, Video
 
 CIRCLE_HEADINGS = {
     Circle.QUEBEC: "Quebec",
@@ -205,6 +205,18 @@ class Listing:
         return lines
 
 
+def video_meta(video: Video) -> list[str]:
+    """Channel, publication, views and length of a video, for both report formats."""
+    meta = [video.channel]
+    if video.published:
+        meta.append(video.published)
+    if video.views is not None:
+        meta.append(f"{video.views:,} vistas")
+    if video.duration:
+        meta.append(video.duration)
+    return meta
+
+
 class MarkdownReport:
     def render(self, report: Report, reviews: Mapping[Circle, Mapping[str, Review]]) -> str:
         """``reviews`` holds, per circle, every review that circle collected (by review id)."""
@@ -229,6 +241,14 @@ class MarkdownReport:
         lines.append(f"Identificado {IDENTIFIED_BY[product.identified_by]}.")
         lines += [f"- {escape(k)}: {escape(v)}" for k, v in product.identifiers.items()]
         lines += ["", *listing.render(product.url)]
+        if report.videos:
+            lines += ["## Videos relacionados", ""]
+            lines += ["Enlaces a videos sobre el producto; no cuentan como reseñas.", ""]
+            for video in report.videos:
+                title = escape(video.title)
+                head = f"[{title}]({safe_url(video.url)})" if is_web_url(video.url) else title
+                lines.append(f"- {head} · {' · '.join(escape(m) for m in video_meta(video))}")
+            lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 
     def _circle(self, summary: CircleSummary, rids: list[str], listing: Listing) -> list[str]:

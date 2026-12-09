@@ -102,9 +102,23 @@ class CircleSummary(Frozen):
     summary_failed: bool = False
 
 
+class Video(Frozen):
+    """A video about the product (a link for the reader, not evidence for the summaries)."""
+
+    id: str
+    title: str
+    channel: str
+    url: str
+    # As the source gives it: a date ("2025-09-26") or a relative text ("1y ago").
+    published: str | None = None
+    views: int | None = None
+    duration: str | None = None
+
+
 class Report(Frozen):
     product: Product
     summaries: list[CircleSummary]
     unavailable: list[str]
     verdict: str
     contradictions: list[str]
+    videos: list[Video] = []

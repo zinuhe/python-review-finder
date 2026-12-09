@@ -240,6 +240,16 @@
     return card;
   }
 
+  // Related videos (links only; they are not reviews).
+  function videos() {
+    if (!data.videos || !data.videos.length) return null;
+    return section(
+      "Videos relacionados",
+      el("p", { className: "hint" }, "Enlaces a videos sobre el producto; no cuentan como reseñas."),
+      list(data.videos, (v) => [link(v.url, v.title), " · " + v.meta.join(" · ")]),
+    );
+  }
+
   function footer() {
     const p = data.product;
     const parts = [];
@@ -277,6 +287,7 @@
       ...footer(),
       reviews(),
       reviewPhotos(),
+      videos(),
     ].filter(Boolean),
   );
 })();

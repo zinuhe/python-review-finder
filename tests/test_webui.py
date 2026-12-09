@@ -25,6 +25,8 @@ def test_build_command_passes_the_link_as_one_argument_and_the_options() -> None
         "https://shop.example/p?a=1&b=2",
         "--reddit-provider",
         "decodo",
+        "--video-provider",
+        "off",
         "--out",
         str(out),
         "--no-cache",
@@ -84,6 +86,8 @@ def test_the_form_page_lists_the_options(server: str) -> None:
     assert 'name="url"' in page.text
     assert '<option value="native">' in page.text
     assert '<option value="decodo">' in page.text
+    assert 'name="video"' in page.text
+    assert '<option value="api">' in page.text
     assert 'name="no_cache"' in page.text
 
 
@@ -168,3 +172,33 @@ def test_the_page_never_shows_the_decodo_key(server: str, monkeypatch: pytest.Mo
     )
     pages = [httpx.get(server + "/").text, httpx.get(server + reply.headers["Location"]).text]
     assert all(KEY not in page for page in pages)
+
+
+def test_build_command_passes_the_video_provider() -> None:
+    from app.config import VideoProvider
+
+    command = webui.build_command(
+        "https://shop.example/p", RedditProvider.NATIVE, False, Path("/tmp/r.md"), VideoProvider.API
+    )
+    assert command[command.index("--video-provider") + 1] == "api"
+
+
+def test_posting_the_video_choice_reaches_the_command(server: str) -> None:
+    reply = httpx.post(
+        server + "/run",
+        data={"url": "https://shop.example/p", "video": "decodo"},
+        follow_redirects=False,
+    )
+    assert reply.status_code == 303
+    command = FakeProcess.commands[0]
+    assert command[command.index("--video-provider") + 1] == "decodo"
+
+
+def test_an_unknown_video_provider_is_refused(server: str) -> None:
+    reply = httpx.post(
+        server + "/run",
+        data={"url": "https://shop.example/p", "video": "x"},
+        follow_redirects=False,
+    )
+    assert reply.status_code == 400
+    assert FakeProcess.commands == []
