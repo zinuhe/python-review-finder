@@ -9,7 +9,8 @@ import typer
 
 from app.browser import DedicatedBrowser
 from app.cache import FileCache, product_key
-from app.config import Settings, get_settings
+from app.config import RedditProvider, Settings, get_settings
+from app.decodo import DecodoClient, DecodoUsage
 from app.errors import ReviewFinderError
 from app.html_report import HtmlReport
 from app.models import Circle, Product, Report, Review
@@ -21,6 +22,7 @@ from app.sources.base import ReviewSource
 from app.sources.judgeme import JudgeMeSource
 from app.sources.okendo import OkendoSource
 from app.sources.reddit import RedditSource
+from app.sources.reddit_decodo import RedditDecodoSource
 from app.sources.registry import SourceRegistry
 from app.sources.stamped import StampedSource
 from app.sources.yotpo import YotpoSource
@@ -64,6 +66,20 @@ def build_session(settings: Settings) -> DedicatedBrowser:
     return DedicatedBrowser(settings)
 
 
+def build_reddit_source(settings: Settings, client: httpx.AsyncClient) -> ReviewSource:
+    """The Reddit reader the settings pick (``reddit_provider``): both read the same circles."""
+    subreddits = {
+        Circle.QUEBEC: settings.quebec_subreddits,
+        Circle.CANADA: settings.canada_subreddits,
+        Circle.USA: [],
+    }
+    if settings.reddit_provider is RedditProvider.DECODO:
+        usage = DecodoUsage(settings.decodo_usage_path, settings.decodo_monthly_cap)
+        decodo = DecodoClient(client, settings.decodo_key, usage, geo=settings.decodo_geo)
+        return RedditDecodoSource(decodo, subreddits)
+    return RedditSource(client, subreddits)
+
+
 def build_sources(
     settings: Settings, client: httpx.AsyncClient, session: DedicatedBrowser | None = None
 ) -> list[ReviewSource]:
@@ -71,21 +87,13 @@ def build_sources(
 
     Both Amazon markets share one browser session; if the browser cannot start they are unavailable.
     """
-    reddit = RedditSource(
-        client,
-        {
-            Circle.QUEBEC: settings.quebec_subreddits,
-            Circle.CANADA: settings.canada_subreddits,
-            Circle.USA: [],
-        },
-    )
     browser = session or build_session(settings)
     return [
         JudgeMeSource(client, pages=browser),
         OkendoSource(client),
         YotpoSource(client),
         StampedSource(client),
-        reddit,
+        build_reddit_source(settings, client),
         AmazonSource(browser, Market.CA),
         AmazonSource(browser, Market.COM),
     ]
@@ -177,11 +185,23 @@ def run_command(
         ),
     ] = None,
     no_cache: Annotated[bool, typer.Option("--no-cache", help="Ignore cached reviews.")] = False,
+    reddit_provider: Annotated[
+        RedditProvider | None,
+        typer.Option(
+            "--reddit-provider",
+            help="How to read Reddit: native (default, public JSON) or decodo (rendered pages "
+            "through Decodo; needs REVIEW_FINDER_DECODO_KEY).",
+        ),
+    ] = None,
 ) -> None:
     """Collect the reviews, summarize them and write the report (Markdown and HTML page)."""
     if out is not None:
         check_output_path(out)
     settings = get_settings()
+    if reddit_provider is not None:
+        settings = settings.model_copy(update={"reddit_provider": reddit_provider})
+    if settings.reddit_provider is RedditProvider.DECODO and settings.decodo_key is None:
+        raise fail("The decodo provider needs REVIEW_FINDER_DECODO_KEY (see .env.example).")
     try:
         report, reviews = asyncio.run(_run(settings, url, use_cache=not no_cache))
     except ReviewFinderError as error:
@@ -269,6 +289,33 @@ def login_command(
         "Leave the window open (closing it is fine too: the next run starts it again), "
         "then run `review-finder run <url>`."
     )
+
+
+@app.command("decodo-usage")
+def decodo_usage_command() -> None:
+    """Show this month's Decodo requests counted here (the Decodo dashboard is the authority)."""
+    settings = get_settings()
+    status = DecodoUsage(settings.decodo_usage_path, settings.decodo_monthly_cap).status()
+    typer.echo(f"Month: {status.month}")
+    typer.echo(f"Requests billed: {status.billed} of {status.cap} ({status.remaining} left)")
+    typer.echo(f"Tasks that failed (not billed): {status.failed}")
+    typer.echo("Local count only: check the Decodo dashboard for the real figure.")
+
+
+@app.command("web")
+def web_command(
+    port: Annotated[int, typer.Option("--port", help="Local port for the page.")] = 8765,
+) -> None:
+    """Serve a small local page to paste a product link and pick options (127.0.0.1 only)."""
+    from app.webui import serve
+
+    typer.echo(f"Open http://127.0.0.1:{port} (Ctrl+C to stop)")
+    try:
+        serve(port)
+    except OSError as error:
+        raise fail(f"Could not listen on port {port}: {error}") from error
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
 
 
 @app.command("sources")

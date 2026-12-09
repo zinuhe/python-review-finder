@@ -16,7 +16,8 @@ Sources (`app/sources/`):
 
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `okendo.py`, `yotpo.py`, `stamped.py`: the other review widgets Shopify stores use, read from their public widget endpoints (no browser needed). `widgets.py` finds which widgets a product page carries, and their public ids, when the product is identified; each of these sources, Judge.me included, runs only when its widget is on the page. Reviews of other products the store groups with this one are left out. They feed Quebec and Canada for Canadian stores: a `.ca` domain, a `-ca` locale (`/fr-ca/`) or a page that says `Shopify.country = "CA"`.
-- `reddit.py`: Reddit threads that mention the product.
+- `reddit.py`: Reddit threads that mention the product, from Reddit's public JSON (blocked today, see Known limits).
+- `reddit_decodo.py`: the same Reddit circles, read as rendered pages through Decodo (optional, chosen with `--reddit-provider decodo`; see "Decodo (optional)" below). Only one of the two Reddit readers is registered in a run.
 - `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
 
 Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL. Give it any other store and the Amazon sources search Amazon by brand and model; they use the first result whose title has the brand and a model token (like "E2" or "2.0"), and return nothing rather than guess when none matches.
@@ -54,9 +55,35 @@ Some pages need a real browser: Amazon review pages need a signed-in account, an
 Sign in there yourself, including 2FA. The tool never types, reads or stores your password, codes or cookies: they stay in that browser profile. You can leave the window open; if you close it, the next `run` starts it again with the same profile. `run` disconnects at the end but leaves the browser open.
 
 - **Signed out**: the Amazon sources are reported as unavailable with "run `review-finder login --market ca`".
-- **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later.
+- **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later. The one exception is the optional Decodo source (see "Decodo key" above), which uses Decodo's proxies and must be enabled by hand; the default sources never use it.
 - **The browser cannot start** (not installed, port busy): the Amazon sources are unavailable, store pages are fetched over plain HTTP instead, and the run continues.
 - **Low rate**: 3 seconds before every Amazon page load and at most 5 review pages per product and market.
+
+### Decodo (optional)
+
+Decodo is an optional way to read Reddit, which blocks anonymous requests. It renders Reddit's search and thread pages in its own browsers and proxies, and the tool reads the comments from that HTML (only the comments loaded in the first page of a thread). Reddit's terms forbid automated access and Decodo does not change that: use it knowingly. It is never the default; pick it with `--reddit-provider decodo`, `REVIEW_FINDER_REDDIT_PROVIDER=decodo`, or the web page's selector. The key lives in a `.env` file in the project folder. Git ignores `.env`; the template `.env.example` is committed, so you can set up another machine fast:
+
+```bash
+cp .env.example .env
+```
+
+Then open `.env` and paste your key after `REVIEW_FINDER_DECODO_KEY=`. Never commit `.env` and never paste the key in a chat. Check that the key loads without printing it:
+
+```bash
+.venv/bin/python -c "from app.config import get_settings; print('key set' if get_settings().decodo_key else 'key missing')"
+```
+
+If you prefer a `.env` file, keep it out of git (`.env` must be in `.gitignore`) and never commit it. The key is sent only to `https://data.decodo.com` and never printed or logged.
+
+**Cost and the monthly cap.** The free plan allows 10 000 requests a month. A run reads one search page per subreddit (one for the USA circle) plus up to 5 thread pages per circle, so about 6 to 8 requests per circle. Each request is counted in `~/.review-finder/decodo-usage.json`, and the source stops (reported as unavailable) when the count reaches `REVIEW_FINDER_DECODO_MONTHLY_CAP` (10 000 by default). Pages Decodo fails to scrape (code 613) are not billed, so they are not counted against the cap. Show the local count with:
+
+```bash
+.venv/bin/review-finder decodo-usage
+```
+
+This count is local and starts empty: it misses requests made by hand outside the tool, and the Decodo API has no endpoint for the requests left. The Decodo dashboard is the real figure.
+
+**Where it can fail.** Reddit changes its page markup without notice. If threads are found but no comment parses, the source reports an error instead of an empty result. The page requests take 15 to 25 seconds each, so a Decodo run is slower than the native one.
 
 ## Using it
 
@@ -70,6 +97,9 @@ URL=https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca
 .venv/bin/review-finder run $URL --out /tmp/rack.md --no-cache
 .venv/bin/review-finder --verbose run $URL             # log progress
 .venv/bin/review-finder --help
+.venv/bin/review-finder run $URL --reddit-provider decodo   # Reddit through Decodo (see above)
+.venv/bin/review-finder decodo-usage                        # this month's Decodo count
+.venv/bin/review-finder web                                 # small local page (http://127.0.0.1:8765)
 ```
 
 (With the venv activated, plain `review-finder run $URL` works too; `python -m app.cli` is equivalent.)
@@ -90,7 +120,7 @@ Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
 
 ## Known limits
 
-- Reddit answers 403 to anonymous requests (it needs OAuth), so it shows up as unavailable in the report for now.
+- Reddit answers 403 to anonymous requests (it needs OAuth), so with the default `native` reader it shows up as unavailable in the report. `--reddit-provider decodo` reads it through Decodo instead (see "Decodo (optional)").
 - A site that answers HTTP 429 is reported as rate-limiting (with the Retry-After wait when it sends one); the tool never retries automatically or changes headers to get around it.
 - The Judge.me endpoint is not documented and may change without notice; it only works on Shopify stores that use Judge.me.
 - The Quebec filter is a heuristic: Judge.me gives the country but not the province, so a review counts as Quebec when its language field says French, when the text looks French (stopword guess if the field is empty), or when its location matches Quebec/QC.

@@ -22,6 +22,37 @@ def test_settings_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Settings().model_name == "x"
 
 
+def test_decodo_key_comes_from_its_env_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setenv("REVIEW_FINDER_DECODO_KEY", "fake-key-1")
+    key = Settings().decodo_key
+    assert key is not None
+    assert key.get_secret_value() == "fake-key-1"
+
+
+def test_decodo_key_comes_from_the_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REVIEW_FINDER_DECODO_KEY", raising=False)
+    (tmp_path / ".env").write_text("REVIEW_FINDER_DECODO_KEY=fake-key-2\n", encoding="utf-8")
+    key = Settings().decodo_key
+    assert key is not None
+    assert key.get_secret_value() == "fake-key-2"
+
+
+def test_decodo_key_is_missing_by_default_and_never_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REVIEW_FINDER_DECODO_KEY", raising=False)
+    assert Settings().decodo_key is None
+    monkeypatch.setenv("REVIEW_FINDER_DECODO_KEY", "fake-key-3")
+    assert "fake-key-3" not in repr(Settings())
+
+
 def test_derived_dirs_follow_data_dir(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path)
     assert settings.cache_dir == tmp_path / "cache"
