@@ -1,6 +1,6 @@
 # python-review-finder: diseño v1 (borrador para aprobación)
 
-Estado: borrador. Nada del proyecto está implementado. Fecha: 2026-12-07.
+Estado: este es el diseño original (2026-12-07). Ya está implementado y creció (Amazon con navegador dedicado, más widgets de Shopify, página HTML, Decodo, videos de YouTube); el estado vigente y las decisiones posteriores están en `docs/ESTADO.md` y en `README.md`.
 
 ## Intención
 Dada la URL de un producto, juntar reviews en círculos que se abren: Quebec, luego Canadá, luego EE. UU. (solo si el producto se vende allá), y entregar un reporte en español para decidir una compra. Uso personal, un producto a la vez. Se amplía después con más tiendas, foros y comparación.

@@ -2,7 +2,7 @@
 
 A local tool that collects reviews of a product in widening circles (Quebec, then Canada, then the USA) and writes a Spanish report to help decide a purchase. Everything runs on your machine with Ollama.
 
-> Status: the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network, the browser or Ollama. The first real run (2026-12-07, Eonfit through Brave, 55 Judge.me reviews) produced a full report; Amazon is still unverified against live pages and the summaries need tuning (see `docs/ESTADO.md`).
+> Status (2026-12-09): the whole pipeline (identify, fetch, filter, summarize, report) is implemented and tested with fixtures: no test touches the network, the browser or Ollama. Verified by hand on real pages: Judge.me, Okendo, Yotpo and Stamped stores, amazon.ca (signed in, 35 reviews of the Eonfit E2), Reddit and YouTube through Decodo, and the HTML page. Not yet verified: a full `run` with Reddit through Decodo and videos together, the official YouTube API with a real key, and amazon.com (it has its own login). The summaries of the 14B local model still need tuning (see `docs/ESTADO.md`).
 
 ## How it works
 
@@ -17,9 +17,9 @@ Sources (`app/sources/`):
 - `judgeme.py`: Judge.me reviews of Shopify stores (no browser needed).
 - `okendo.py`, `yotpo.py`, `stamped.py`: the other review widgets Shopify stores use, read from their public widget endpoints (no browser needed). `widgets.py` finds which widgets a product page carries, and their public ids, when the product is identified; each of these sources, Judge.me included, runs only when its widget is on the page. Reviews of other products the store groups with this one are left out. They feed Quebec and Canada for Canadian stores: a `.ca` domain, a `-ca` locale (`/fr-ca/`) or a page that says `Shopify.country = "CA"`.
 - `reddit.py`: Reddit threads that mention the product, from Reddit's public JSON (blocked today, see Known limits).
-- `app/videos.py` (not a review source): related YouTube videos at the end of the report, from Decodo or the official YouTube API (see "Related videos (optional)").
 - `reddit_decodo.py`: the same Reddit circles, read as rendered pages through Decodo (optional, chosen with `--reddit-provider decodo`; see "Decodo (optional)" below). Only one of the two Reddit readers is registered in a run.
-- `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. **Implemented but not yet verified against live pages** (see below).
+- `amazon.py`: amazon.ca (Quebec, Canada, and the USA reviews it shows) and amazon.com (USA) reviews, read in the dedicated browser where you signed in by hand. Checked on live amazon.ca pages; amazon.com needs its own sign-in and has not been tried (see Known limits).
+- `app/videos.py` (not a review source): related YouTube videos at the end of the report, from Decodo or the official YouTube API (see "Related videos (optional)").
 
 Give it an Amazon product URL (`/dp/<ASIN>`) and the ASIN is taken from the URL. Give it any other store and the Amazon sources search Amazon by brand and model; they use the first result whose title has the brand and a model token (like "E2" or "2.0"), and return nothing rather than guess when none matches.
 
@@ -56,7 +56,7 @@ Some pages need a real browser: Amazon review pages need a signed-in account, an
 Sign in there yourself, including 2FA. The tool never types, reads or stores your password, codes or cookies: they stay in that browser profile. You can leave the window open; if you close it, the next `run` starts it again with the same profile. `run` disconnects at the end but leaves the browser open.
 
 - **Signed out**: the Amazon sources are reported as unavailable with "run `review-finder login --market ca`".
-- **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later. The one exception is the optional Decodo source (see "Decodo key" above), which uses Decodo's proxies and must be enabled by hand; the default sources never use it.
+- **CAPTCHA / robot check**: Amazon stops for the rest of the run and is reported as unavailable (on the product page itself, the product is identified from its URL and the other sources go on). The tool never tries to solve, wait out or get around it (no proxies, no user-agent tricks). Wait and run again later. The one exception is the optional Decodo source (see "Decodo (optional)" below), which uses Decodo's proxies and must be enabled by hand; the default sources never use it.
 - **The browser cannot start** (not installed, port busy): the Amazon sources are unavailable, store pages are fetched over plain HTTP instead, and the run continues.
 - **Low rate**: 3 seconds before every Amazon page load and at most 5 review pages per product and market.
 
@@ -104,6 +104,50 @@ The report can end with a list of YouTube videos about the product (title, chann
 
 Both providers search with the brand and model plus "review", then keep only videos whose title or channel mention the brand (at the start of a word, so "EonfitOmni" counts) or a model token, with the videos that name the model first. A brand's other products can still appear after those. Up to `REVIEW_FINDER_YOUTUBE_MAX_VIDEOS` (8) are kept, and the result is cached for 7 days like the reviews (`--no-cache` asks again). If the provider fails, the report is still written and says so under "Fuentes no disponibles". Using YouTube through Decodo goes against YouTube's terms for automated access, like the other Decodo uses; the official API is the permitted way.
 
+## Running it on another machine
+
+A checklist for a fresh computer (a home machine, for example). Python 3.14 or newer is required.
+
+1. **Get the code and install it:**
+   ```bash
+   git clone git@github.com:zinuhe/python-review-finder.git
+   cd python-review-finder
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements-dev.txt
+   .venv/bin/pip install -e .
+   ```
+2. **Ollama and the model** (see Setup above): `ollama pull qwen3:14b`, then `ollama create qwen3:14b-16k -f Modelfile`, and make sure Ollama is running.
+3. **A Chromium browser:** Brave by default (set `REVIEW_FINDER_BROWSER_EXECUTABLE` for another). Turn off any VPN: stores and Amazon block or redirect it.
+4. **Keys, only for what you use:** `cp .env.example .env` and fill in `REVIEW_FINDER_DECODO_KEY` (Reddit or videos through Decodo) and `REVIEW_FINDER_YOUTUBE_API_KEY` (official YouTube API). Without keys the default sources still work. `.env` stays out of git.
+5. **Amazon sign-in, once:** `review-finder login` and sign in by hand in the window it opens. The profile lives on that machine only; it does not travel with the repo.
+6. **Check:** `.venv/bin/pytest -q`, then `review-finder sources`.
+7. **Run:**
+   ```bash
+   .venv/bin/review-finder --verbose run "https://www.eonfitfitness.com/en-ca/products/eonfitomni-e2-2-0-power-rack-ca" --reddit-provider decodo --video-provider api --no-cache
+   ```
+   Drop `--reddit-provider decodo` to skip Reddit, and `--video-provider api` (or use `decodo`) to skip or change the videos. Open the `report-<key>.html` it writes.
+
+The Decodo count (`~/.review-finder/decodo-usage.json`), the cache and the browser profile are per machine, so a second computer starts with an empty Decodo count: the Decodo dashboard is the real figure.
+
+### How long a run takes (an estimate, not a measurement)
+
+No full run has been timed. Adding up the parts for the Eonfit E2 (about 55 store reviews and 35 from Amazon):
+
+| Part | Estimate |
+|---|---|
+| Identify the product and read the store | 20 to 50 s |
+| Amazon (product, search, reviews, up to 4 "Show 10 more" clicks) | 1 to 2 min |
+| Reddit, native | seconds (it answers 403) |
+| Reddit through Decodo (about 21 pages at 15 to 25 s, one after the other) | 5 to 9 min |
+| Videos: Decodo 1 page (about 20 s) or the official API (1 to 2 s) | under 1 min |
+| Summaries and verdict (local qwen3:14b, 3 circles) | 4 to 13 min, the least certain part |
+
+Roughly 6 to 15 minutes with native Reddit and no videos, and 11 to 25 minutes with Reddit through Decodo and videos. The cache makes a second run much faster for the fetching (reviews and videos are kept 7 days); the summaries are always redone. Run with `--verbose` and `time` to get your own numbers.
+
+### The local web page
+
+`review-finder web` serves a small page on `http://127.0.0.1:8765` (only your machine; `--port` changes it). Paste a product link, pick the Reddit reader (native or decodo) and the videos (off, decodo, api), tick "Ignorar la caché" if you want, and press the button: it starts `review-finder run`, shows its log and links the HTML report when it ends. Start it from the project folder so the runs find `.env`; the reports are saved under `~/.review-finder/web/<id>/`. It never shows or reads your keys.
+
 ## Using it
 
 ```
@@ -148,7 +192,10 @@ Checks: `.venv/bin/pytest -q`, `.venv/bin/ruff check .`, `.venv/bin/mypy app`.
 - Amazon shows reviews written in other countries; amazon.ca keeps only "Reviewed in Canada" reviews and amazon.com only United States ones (reviews whose country cannot be read are kept).
 - Fake-review signals are signals, not verdicts: the report flags patterns, it does not say a review is fake.
 - The first model call is slow while Ollama loads qwen3:14b into memory; Ollama unloads it after its default keep-alive (5 minutes idle).
-- Amazon is implemented but **unverified against live pages**: its selectors (all in `SELECTORS` at the top of `app/sources/amazon.py`) and test fixtures were written from Amazon's known markup without loading a real Amazon page. Check them on the first manual run. Amazon's HTML changes often, so this source is fragile; when reviews are present but none parse, it reports an error instead of an empty result.
+- Amazon was checked on live amazon.ca pages (2026-12-07: the review list, the "Show 10 more reviews" button and the product page work), but its HTML changes often and its selectors (all in `SELECTORS` at the top of `app/sources/amazon.py`) are the first thing to break; when reviews are present but none parse, it reports an error instead of an empty result. amazon.com needs its own sign-in (`review-finder login --market com`) and has not been tried: the USA circle is fed by the "Reviewed in the United States" reviews amazon.ca shows.
+- Reddit through Decodo reads only the comments a thread page loads first (15 of 27 in one thread), and the Decodo count is local (see "Decodo (optional)").
+- Related videos are links only. The relevance rule (brand or model token in the title or channel) can let other models of the same brand through, and the official-API path has only been tested with simulated responses.
+- Nothing here is timed end to end: see "How long a run takes".
 - Amazon needs the dedicated browser profile signed in by hand, stops on a CAPTCHA, and automating your account may go against Amazon's terms: that call is yours.
 - The Amazon search match (brand + model token) can miss a product listed under a different brand spelling, and an ASIN from an amazon.ca URL is reused on amazon.com, where it may not exist.
 
