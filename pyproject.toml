@@ -26,7 +26,7 @@ review-finder = "app.cli:app"
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["web/*.js", "web/*.css"]
+app = ["web/*.js", "web/*.css", "web/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

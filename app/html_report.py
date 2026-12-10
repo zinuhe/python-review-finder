@@ -9,6 +9,7 @@ Safety: the JSON is escaped so no text can close its ``<script>`` tag, links are
 URLs, and the JS writes every text with ``textContent`` (never as HTML).
 """
 
+import base64
 import html
 import json
 import re
@@ -164,12 +165,14 @@ class HtmlReport:
         js = (_WEB / "report.js").read_text(encoding="utf-8")
         data = _script_json(report_data(report, reviews))
         title = html.escape(report.product.title)
+        icon = base64.b64encode((_WEB / "icon.svg").read_bytes()).decode("ascii")
         return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · reseñas</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{icon}">
 <style>
 {css}
 </style>
