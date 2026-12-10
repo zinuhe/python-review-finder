@@ -315,6 +315,14 @@ def test_escapes_markdown_in_claim_text() -> None:
     assert "- \\# Hi \\[x\\](http://evil) &lt;b&gt; (1)" in out
 
 
+def test_product_pages_found_by_searching_are_listed() -> None:
+    out = render(make_report(product_pages={"amazon.ca": "https://www.amazon.ca/dp/B0TESTASIN"}))
+    identified = out.split("## Cómo se identificó el producto")[1].split("## Todas")[0]
+    assert "Encontrado por marca y modelo en:" in identified
+    assert "- amazon.ca: <https://www.amazon.ca/dp/B0TESTASIN>" in identified
+    assert "Encontrado por marca y modelo" not in render(make_report())
+
+
 def test_identification_variants() -> None:
     sku = render(make_report(product=make_product("sku")))
     assert "por SKU de la tienda (sin GTIN; la búsqueda en otras tiendas usa marca y modelo)" in sku

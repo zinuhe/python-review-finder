@@ -76,6 +76,8 @@ class SourceResult(Frozen):
     circle: Circle
     reviews: list[Review]
     error: str | None
+    # The product page the source found by searching (e.g. amazon.ca's /dp/<ASIN>), if any.
+    product_page: str | None = None
 
 
 class Claim(Frozen):
@@ -122,3 +124,5 @@ class Report(Frozen):
     verdict: str
     contradictions: list[str]
     videos: list[Video] = []
+    # Product pages other sources found by searching, by source (e.g. {"amazon.ca": url}).
+    product_pages: dict[str, str] = {}

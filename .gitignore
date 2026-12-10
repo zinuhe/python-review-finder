@@ -227,3 +227,4 @@ __marimo__/
 
 # Generated reports (review-finder run)
 report-*.md
+report-*.html

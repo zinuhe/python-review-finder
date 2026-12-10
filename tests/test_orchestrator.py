@@ -20,20 +20,23 @@ PRODUCT = Product(
 )
 
 
-def review(source: str, native: str, circle: Circle) -> Review:
+def review(
+    source: str, native: str, circle: Circle, body: str = "good", origin: str | None = None
+) -> Review:
     return Review(
         id=f"{source}:{native}",
         source=source,
         circle=circle,
         rating=5,
         title=None,
-        body="good",
+        body=body,
         language="en",
         author_country=None,
         date=None,
         verified=None,
         photo_urls=[],
         url=None,
+        origin=origin,
     )
 
 
@@ -46,12 +49,18 @@ class FakeSource(ReviewSource):
         circles: frozenset[Circle] = frozenset(Circle),
         error: str | None = None,
         native_ids: tuple[str, ...] = ("1",),
+        bodies: tuple[str, ...] = (),
+        origin: str | None = None,
+        page: str | None = None,
     ) -> None:
         self.name = name
         self.is_store = store
         self._circles = circles
         self._error = error
         self._native_ids = native_ids
+        self._bodies = bodies or ("good",) * len(native_ids)
+        self._origin = origin
+        self._page = page
         self.calls: list[Circle] = []
 
     def supports(self, product: Product, circle: Circle) -> bool:
@@ -61,7 +70,13 @@ class FakeSource(ReviewSource):
         self.calls.append(circle)
         if self._error:
             raise SourceError(self.name, self._error)
-        return [review(self.name, n, circle) for n in self._native_ids]
+        return [
+            review(self.name, n, circle, body, self._origin)
+            for n, body in zip(self._native_ids, self._bodies, strict=True)
+        ]
+
+    def product_page(self, product: Product) -> str | None:
+        return self._page
 
 
 class FakeIdentifier:
@@ -418,3 +433,47 @@ async def test_usa_with_store_reviews_also_fetches_community_sources(tmp_path: P
     assert Circle.USA in reddit.calls
     assert Circle.USA in summ.circles
     assert set(by_id[Circle.USA]) == {"shop:1", "reddit:1"}
+
+
+LONG = "I've used all types of gyms from commercial to home gyms and this one is great quality."
+
+
+async def test_same_text_in_two_sources_is_kept_once_as_the_original(tmp_path: Path) -> None:
+    # The store imported its Amazon reviews: the copy goes, the Amazon review stays.
+    shop = FakeSource(
+        "judge.me", native_ids=("1", "2"), bodies=(LONG, "other"), origin="another_provider"
+    )
+    amazon = FakeSource("amazon.ca", native_ids=("R1",), bodies=(LONG.upper() + "!",))
+    f, _ = finder([shop, amazon], tmp_path)
+    _, by_circle = await f.run("https://shop/p")
+    assert set(by_circle[Circle.CANADA]) == {"judge.me:2", "amazon.ca:R1"}
+
+
+async def test_same_text_keeps_the_first_when_neither_is_imported(tmp_path: Path) -> None:
+    first = FakeSource("judge.me", bodies=(LONG,))
+    second = FakeSource("amazon.ca", native_ids=("R1",), bodies=(LONG,))
+    f, _ = finder([first, second], tmp_path)
+    _, by_circle = await f.run("https://shop/p")
+    assert set(by_circle[Circle.CANADA]) == {"judge.me:1"}
+
+
+async def test_same_short_text_is_not_merged(tmp_path: Path) -> None:
+    # "Great product!" from two people is two reviews.
+    shop = FakeSource("judge.me", bodies=("Great product!",), origin="another_provider")
+    amazon = FakeSource("amazon.ca", native_ids=("R1",), bodies=("Great product!",))
+    f, _ = finder([shop, amazon], tmp_path)
+    _, by_circle = await f.run("https://shop/p")
+    assert set(by_circle[Circle.CANADA]) == {"judge.me:1", "amazon.ca:R1"}
+
+
+async def test_product_pages_found_by_sources_reach_the_report_and_the_cache(
+    tmp_path: Path,
+) -> None:
+    page = "https://www.amazon.ca/dp/B0TESTASIN"
+    amazon = FakeSource("amazon.ca", native_ids=("R1",), page=page)
+    f, _ = finder([amazon, FakeSource("shop")], tmp_path)
+    report, _ = await f.run("https://shop/p")
+    assert report.product_pages == {"amazon.ca": page}
+    cached, _ = await f.run("https://shop/p")
+    assert len(amazon.calls) == 3  # second run from the cache, the page with it
+    assert cached.product_pages == {"amazon.ca": page}

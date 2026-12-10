@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from typing import Protocol
 
 from app.cache import FileCache, product_key
@@ -16,6 +17,11 @@ CIRCLES = (Circle.QUEBEC, Circle.CANADA, Circle.USA)
 # Labels of model failures in Report.unavailable (the rest of the entries are sources).
 SUMMARY_LABEL = "resumen"
 VERDICT_LABEL = "veredicto"
+# Shorter texts ("Great product!") are written alike by different people: never merged.
+MIN_DUPLICATE_CHARS = 60
+# Judge.me's origin for a review the store imported from another platform (often Amazon).
+IMPORTED = "another_provider"
+_WORD = re.compile(r"\w+")
 
 
 def is_model_failure(entry: str) -> bool:
@@ -44,6 +50,12 @@ def _same_review(review: Review) -> str:
     if review.source.startswith("amazon."):
         return "amazon:" + review.id.partition(":")[2]
     return review.id
+
+
+def _same_text(review: Review) -> str | None:
+    """Key for "the same text in two sources" (a store that imported its Amazon reviews)."""
+    text = " ".join(_WORD.findall(review.body.lower()))
+    return text if len(text) >= MIN_DUPLICATE_CHARS else None
 
 
 def _reason(error: Exception) -> str:
@@ -86,6 +98,7 @@ class ReviewFinder:
         summaries: list[CircleSummary] = []
         unavailable: list[str] = []
         reviews_by_circle: dict[Circle, dict[str, Review]] = {}
+        product_pages: dict[str, str] = {}
         for circle in CIRCLES:
             sources = self._registry.for_circle(product, circle)
             if circle is Circle.USA:
@@ -96,13 +109,26 @@ class ReviewFinder:
                 results = await self._collect(product, key, circle, sources, use_cache)
             circle_reviews: dict[str, Review] = {}
             seen: set[str] = set()
+            # Same text in two sources: keep one, the original rather than a store's import.
+            by_text: dict[str, str] = {}
             for result in results:
                 if result.error is not None:
                     unavailable.append(f"{result.source} ({circle.value}): {result.error}")
+                if result.product_page is not None:
+                    product_pages.setdefault(result.source, result.product_page)
                 for item in result.reviews:
                     if (same := _same_review(item)) in seen:
                         continue
                     seen.add(same)
+                    text = _same_text(item)
+                    if text is not None and (kept := by_text.get(text)) is not None:
+                        if circle_reviews[kept].origin == IMPORTED and item.origin != IMPORTED:
+                            del circle_reviews[kept]
+                            circle_reviews[item.id] = item
+                            by_text[text] = item.id
+                        continue
+                    if text is not None:
+                        by_text[text] = item.id
                     circle_reviews.setdefault(item.id, item)
             reviews_by_circle[circle] = circle_reviews
             summaries.append(await self._summarize(product, circle, circle_reviews, unavailable))
@@ -120,6 +146,7 @@ class ReviewFinder:
             verdict=verdict,
             contradictions=contradictions,
             videos=videos,
+            product_pages=product_pages,
         )
         return report, reviews_by_circle
 
@@ -230,7 +257,13 @@ class ReviewFinder:
             if cached is not None:
                 return cached
         reviews = await source.fetch(product, circle)
-        result = SourceResult(source=source.name, circle=circle, reviews=reviews, error=None)
+        result = SourceResult(
+            source=source.name,
+            circle=circle,
+            reviews=reviews,
+            error=None,
+            product_page=source.product_page(product),
+        )
         try:
             self._cache.put(key, result)
         except Exception as error:

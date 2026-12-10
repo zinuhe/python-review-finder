@@ -120,6 +120,7 @@ def report_data(report: Report, reviews: Mapping[Circle, Mapping[str, Review]]) 
             "url_text": product.url,
             "identified_by": f"Identificado {IDENTIFIED_BY[product.identified_by]}.",
             "identifiers": [[k, v] for k, v in product.identifiers.items()],
+            "pages": [[s, u] for s, u in report.product_pages.items() if is_web_url(u)],
             "brand": product.brand,
             "images": [photo(u) for u in product.images if is_web_url(u)],
             "options": [[o.name, o.values] for o in product.options],

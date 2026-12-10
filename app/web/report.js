@@ -264,6 +264,8 @@
         "Cómo se identificó el producto",
         el("p", {}, p.identified_by),
         p.identifiers.length ? list(p.identifiers, ([k, v]) => `${k}: ${v}`) : null,
+        p.pages.length ? el("p", {}, "Encontrado por marca y modelo en:") : null,
+        p.pages.length ? list(p.pages, ([source, url]) => [`${source}: `, link(url, url)]) : null,
       ),
     );
     return parts;

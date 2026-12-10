@@ -108,9 +108,11 @@ def test_parse_reviews_reads_every_field() -> None:
     assert first.date == date(2025, 3, 3)
     assert first.author_country == "Canada"
     assert first.verified is True
+    # Full size, without the grey placeholder of a photo still loading (its data-src is used).
     assert first.photo_urls == [
-        "https://m.media-amazon.com/images/I/71aaa._SY88.jpg",
-        "https://m.media-amazon.com/images/I/71bbb._SY88.jpg",
+        "https://m.media-amazon.com/images/I/71aaa.jpg",
+        "https://m.media-amazon.com/images/I/71bbb.jpg",
+        "https://m.media-amazon.com/images/I/71ccc.jpg",
     ]
     assert first.url == "https://www.amazon.ca/gp/customer-reviews/R1AAAAAAAAAAAA"
     assert first.language == "en"
@@ -497,6 +499,24 @@ async def test_no_asin_searches_by_brand_and_model() -> None:
     assert len(reviews) == 3
     await source.fetch(_product({}), Circle.QUEBEC)
     assert session.loaded.count(search) == 1
+
+
+async def test_product_page_is_the_one_found_by_searching() -> None:
+    search = "https://www.amazon.ca/s?k=Eonfit+Fitness+EonfitOmni+E2+2.0+Power+Rack"
+    source = AmazonSource(
+        FakeSession({search: _html("amazon_search.html"), **_expanded()}), "ca", sleep=Sleeps()
+    )
+    assert source.product_page(_product({})) is None
+    await source.fetch(_product({}), Circle.CANADA)
+    assert source.product_page(_product({})) == "https://www.amazon.ca/dp/B0TESTASIN"
+
+
+async def test_no_product_page_without_a_match() -> None:
+    search = "https://www.amazon.ca/s?k=Eonfit+Fitness+EonfitOmni+E2+2.0+Power+Rack"
+    session = FakeSession({search: "<html><body>no results</body></html>"})
+    source = AmazonSource(session, "ca", sleep=Sleeps())
+    await source.fetch(_product({}), Circle.CANADA)
+    assert source.product_page(_product({})) is None
 
 
 async def test_no_match_in_search_returns_nothing() -> None:

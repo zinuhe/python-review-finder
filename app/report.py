@@ -240,6 +240,9 @@ class MarkdownReport:
         lines += ["## Cómo se identificó el producto", ""]
         lines.append(f"Identificado {IDENTIFIED_BY[product.identified_by]}.")
         lines += [f"- {escape(k)}: {escape(v)}" for k, v in product.identifiers.items()]
+        if pages := [(s, u) for s, u in report.product_pages.items() if is_web_url(u)]:
+            lines += ["", "Encontrado por marca y modelo en:"]
+            lines += [f"- {escape(source)}: <{safe_url(url)}>" for source, url in pages]
         lines += ["", *listing.render(product.url)]
         if report.videos:
             lines += ["## Videos relacionados", ""]

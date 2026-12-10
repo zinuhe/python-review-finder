@@ -13,6 +13,7 @@ def test_generated_reports_are_git_ignored() -> None:
         if line.strip() and not line.startswith("#")
     ]
     assert any(fnmatch("report-gtin-0123456789012.md", p) for p in patterns)
+    assert any(fnmatch("report-gtin-0123456789012.html", p) for p in patterns)
 
 
 def test_readme_installs_the_cli_and_has_troubleshooting() -> None:

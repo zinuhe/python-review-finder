@@ -16,3 +16,11 @@ class ReviewSource(ABC):
     @abstractmethod
     async def fetch(self, product: Product, circle: Circle) -> list[Review]:
         """Collect reviews; raises SourceError on failure."""
+
+    def product_page(self, product: Product) -> str | None:
+        """The page of the product this source found by searching, once ``fetch`` ran.
+
+        Shown in the report so the user can check the match; None when the source did not
+        search (it read the product the user gave) or found nothing.
+        """
+        return None

@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable
 from datetime import date
 from enum import StrEnum
 from typing import Protocol
-from urllib.parse import quote_plus, urljoin, urlsplit
+from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 
 from app.browser import LoadedPage
 from app.errors import BrowserError, CaptchaDetected, LoginRequired, ReviewFinderError, SourceError
@@ -133,6 +133,11 @@ _BYLINE = re.compile(
     re.IGNORECASE,
 )
 _TOKEN = re.compile(r"[a-z0-9]+(?:\.[0-9]+)?")
+# Amazon's size suffix before the extension, e.g. "._SY88_." or "._AC_UL320_.": without it
+# Amazon serves the original photo.
+_PHOTO_SIZE = re.compile(r"\._[A-Za-z0-9_,]+_?\.(?=[a-z]+$)")
+# The grey square Amazon shows while a photo loads; the photo's own URL, if any, is in data-src.
+_PHOTO_PLACEHOLDER = "/x-locale/common/grey-pixel.gif"
 
 
 # --- pure helpers ----------------------------------------------------------------------------
@@ -317,6 +322,22 @@ def _review_id(node: Node, title: Node | None) -> str | None:
     return match.group(1) if match else None
 
 
+def full_size_photo(url: str) -> str:
+    """The original photo behind an Amazon thumbnail URL (the size suffix removed)."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=_PHOTO_SIZE.sub(".", parts.path)))
+
+
+def _review_photos(node: Node, base_url: str) -> list[str]:
+    """The review's photos in full size, without the grey placeholder of a photo still loading."""
+    photos: list[str] = []
+    for img in node.select(SELECTORS["review_images"]):
+        url = img.attrs.get("data-src") or img.attrs.get("src")
+        if url and not urlsplit(url).path.endswith(_PHOTO_PLACEHOLDER):
+            photos.append(full_size_photo(urljoin(base_url, url)))
+    return list(dict.fromkeys(photos))
+
+
 def parse_reviews(html: str, source: str, base_url: str, circle: Circle) -> list[Review]:
     """Every review block of a review page that has an id and a body."""
     return _reviews_in(parse_html(html), source, base_url, circle)
@@ -334,11 +355,6 @@ def _reviews_in(root: Node, source: str, base_url: str, circle: Circle) -> list[
         date_node = node.select_one(SELECTORS["review_date"])
         day, country = parse_review_date(date_node.text()) if date_node else (None, None)
         title = title_node.text(skip=SELECTORS["review_title_noise"]) if title_node else ""
-        photos = [
-            urljoin(base_url, img.attrs["src"])
-            for img in node.select(SELECTORS["review_images"])
-            if img.attrs.get("src")
-        ]
         reviews.append(
             Review(
                 id=f"{source}:{review_id}",
@@ -351,7 +367,7 @@ def _reviews_in(root: Node, source: str, base_url: str, circle: Circle) -> list[
                 author_country=country,
                 date=day,
                 verified=node.select_one(SELECTORS["review_verified"]) is not None,
-                photo_urls=list(dict.fromkeys(photos)),
+                photo_urls=_review_photos(node, base_url),
                 url=f"{base_url}/gp/customer-reviews/{review_id}",
             )
         )
@@ -471,6 +487,10 @@ class AmazonSource(ReviewSource):
         if review.author_country is None:
             return circle in _HOME_CIRCLES[self._market]
         return review.author_country.lower() in _COUNTRIES[circle]
+
+    def product_page(self, product: Product) -> str | None:
+        asin = self._asins.get(product.url)
+        return f"{self._base_url}/dp/{asin}" if asin else None
 
     async def _asin(self, product: Product) -> str | None:
         if asin := product.identifiers.get("asin"):
