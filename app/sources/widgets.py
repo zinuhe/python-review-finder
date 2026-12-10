@@ -1,6 +1,6 @@
 """Review widgets of Shopify stores other than Judge.me: detection and the shared source.
 
-Recon (2026-12-07, design in docs/superpowers/specs/2026-12-07-shopify-review-widgets-design.md):
+Recon (2026-12-07):
 Okendo (tentree.ca, fitnessavenue.ca), Yotpo (frankandoak.com) and Stamped
 (provinceofcanada.com) serve the reviews their widget shows through public, unauthenticated
 JSON endpoints, keyed by a public id written in the product page. ``detect_widgets`` reads those
